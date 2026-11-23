@@ -13,6 +13,10 @@ por Apache en su propio puerto. Todo vive en la carpeta del responsable
 | Base de datos | MySQL, base `rrhh`, usuario `rrhh_app` | solo `SELECT, INSERT, UPDATE, DELETE, EXECUTE` sobre `rrhh.*` |
 | Backend | `rrhh-itsanet-api.service`, `127.0.0.1:8010` | no accesible desde fuera |
 | Tareas | `rrhh-itsanet-tareas.timer` (diaria 06:50), `rrhh-itsanet-retencion.timer` (mensual) | reemplazan a pg_cron |
+| Respaldo diario | `rrhh-itsanet-respaldo.timer` (02:30) → `~/bryan/rrhh_datos/respaldos/` | 14 días de la base, 7 de adjuntos |
+| Vigilancia | `rrhh-itsanet-vigilancia.timer` (06:40) | avisa a TI; se ve en Administración › Salud del sistema |
+| Manual de usuario | `/var/www/rrhh-itsanet/manual/` | `https://192.168.4.94:8444/manual/` |
+| Acceso a GitHub | llave de solo lectura `~/.ssh/rrhh_itsanet_github` (alias `github-rrhh`) | la crea `despliegue/repo_privado.sh` |
 | Web | `/var/www/rrhh-itsanet/` (copia de `frontend/`) | |
 | Apache | `sites-available/rrhh-itsanet.conf`, **puerto 8444 HTTPS** | `Listen` propio; `/api` → 8010 |
 

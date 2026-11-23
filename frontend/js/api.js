@@ -458,6 +458,11 @@ export const api = {
   correoEstado: (buscar = "", soloFallidos = false) =>
     peticion(`/admin/correo?buscar=${encodeURIComponent(buscar)}&solo_fallidos=${soloFallidos}`),
   correoProbar: () => peticion("/admin/correo/probar", { method: "POST" }),
+  salud: () => peticion("/admin/salud"),
+  saludRevisar: (avisarTi = false) => peticion(`/admin/salud/revisar?avisar_ti=${avisarTi}`, { method: "POST" }),
+  saludCorreosTi: (correos) =>
+    peticion("/admin/salud/ti", { method: "PATCH", body: JSON.stringify({ correos }) }),
+  calidadDatos: (region = "todas") => peticion(`/admin/calidad-datos?region=${encodeURIComponent(region)}`),
   revisionesHistorial: (estado = "pendiente") => peticion(`/rrhh/revisiones-historial?estado=${estado}`),
   resolverRevision: (id, accion, respuesta) =>
     peticion(`/rrhh/revisiones-historial/${id}`, { method: "POST", body: JSON.stringify({ accion, respuesta }) }),

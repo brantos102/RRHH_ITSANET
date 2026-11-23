@@ -25,6 +25,10 @@ concurrency:
 
 jobs:
   publicar:
+    # GitHub Pages no publica repositorios privados en el plan gratuito. Con
+    # el repositorio privado, el manual lo sirve el propio sistema:
+    # https://<servidor>:8444/manual/ (lo copia despliegue/instalar.sh).
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     environment:
       name: github-pages

@@ -519,9 +519,12 @@ async def diagnostico_ingreso(cedula: str, usuario: RRHH) -> dict:
     if not p["email"]:
         paso(False, "No tiene correo registrado: el código no tiene a dónde ir.",
              "Registre su correo en su ficha, o que use «primer ingreso» en la pantalla de acceso.")
+    elif p["correo_pendiente"]:
+        paso(False, f"El correo registrado ({enmascarar(p['email'])}) es un marcador de la carga inicial, no un "
+             "buzón real: el código se envía ahí y no le llega a nadie.",
+             "Registre su correo real en su ficha, o que use «primer ingreso» en la pantalla de acceso.")
     else:
-        paso(True, f"Correo registrado: {enmascarar(p['email'])}"
-             + (" (pendiente de confirmar; el código igual se envía ahí)" if p["correo_pendiente"] else "") + ".")
+        paso(True, f"Correo registrado: {enmascarar(p['email'])}.")
     conteo = await acceso.codigos_sin_usar(ced, None)
     limite = get_settings().otp_max_envios_hora
     if conteo["por_cedula"] >= limite:

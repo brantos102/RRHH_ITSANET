@@ -136,6 +136,9 @@ async def test_reemitir_y_sus_rechazos(muestra):
 async def test_imprimir_cuenta_las_impresiones():
     async with y_deshacer():
         i = await obtener_uno("SELECT id, impresiones FROM informes_firmados LIMIT 1")
+        if i is None:   # base recién creada (p. ej. en GitHub): se emite uno
+            persona = await obtener_uno("SELECT id FROM users WHERE activo LIMIT 1")
+            i = await papeles.informe_trazabilidad_asegurar(str(persona["id"]))
         await papeles.informe_impreso(i["id"])
         await papeles.informe_impreso(i["id"])
         despues = await obtener_uno("SELECT impresiones, ultima_impresion FROM informes_firmados WHERE id = %s",

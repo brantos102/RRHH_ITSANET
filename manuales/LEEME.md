@@ -2,7 +2,7 @@
 
 | Manual | Para | Dónde se lee |
 |---|---|---|
-| [`usuario/index.html`](usuario/index.html) | Colaboradores, jefes, Talento Humano, garita y administración | Publicado en GitHub Pages: `https://brantos102.github.io/RRHH_ITSANET/` (una vez activado) |
+| [`usuario/index.html`](usuario/index.html) | Colaboradores, jefes, Talento Humano, garita y administración | Servido por el propio sistema: `https://<servidor>:8444/manual/` (lo copia `despliegue/instalar.sh`). GitHub Pages solo lo publica mientras el repositorio sea público |
 | [`tecnico/index.html`](tecnico/index.html) | TI | Abrir el archivo en el navegador (no se publica) |
 
 ## Publicar el manual de usuario

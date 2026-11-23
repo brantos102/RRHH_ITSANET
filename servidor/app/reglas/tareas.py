@@ -146,8 +146,10 @@ async def aplicar_retencion() -> list[dict[str, Any]]:
             await ejecutar("SET @retencion = NULL")
     # Constancia de correos: 90 días alcanzan para «¿le llegó?» (LOPDP: lo mínimo).
     n3 = await ejecutar("DELETE FROM correos_enviados WHERE creado_en < NOW(6) - INTERVAL 90 DAY")
+    # Resultados de la vigilancia y de la calidad de datos: un año (solo conteos).
+    n4 = await ejecutar("DELETE FROM vigilancia WHERE creado_en < NOW(6) - INTERVAL 400 DAY")
     return [{"tabla": "audit_logs", "eliminados": n1}, {"tabla": "access_logs", "eliminados": n2},
-            {"tabla": "correos_enviados", "eliminados": n3}]
+            {"tabla": "correos_enviados", "eliminados": n3}, {"tabla": "vigilancia", "eliminados": n4}]
 
 
 async def avisar_escaneos_pendientes() -> int:
@@ -191,5 +193,11 @@ async def tarea_diaria() -> dict[str, Any]:
         avisos.append({"tipo": "resumen_pendientes", **await enviar_resumen()})
     except Exception as exc:  # noqa: BLE001
         avisos.append({"tipo": "resumen_pendientes", "error": str(exc)})
+    # Los lunes: informe de calidad de los datos a Talento Humano de cada sede.
+    from .calidad_datos import enviar_informe_semanal
+    try:
+        avisos.append({"tipo": "calidad_datos", **await enviar_informe_semanal()})
+    except Exception as exc:  # noqa: BLE001
+        avisos.append({"tipo": "calidad_datos", "error": str(exc)})
     return {"fecha": dt.date.today().isoformat(), "devengo": devengo,
             "periodos_caducados": caducados, "avisos": avisos}

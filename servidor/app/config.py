@@ -66,6 +66,13 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5500,http://127.0.0.1:5500"
     entorno: str = "desarrollo"
 
+    # Vigilancia diaria del servidor (despliegue: rrhh-itsanet-vigilancia.timer).
+    # Qué revisa: la API interna, la web con su certificado y los respaldos.
+    vigilancia_api_url: str = "http://127.0.0.1:8010/salud"
+    vigilancia_web: str = "127.0.0.1:8444"
+    # Vacío: <carpeta de los adjuntos>/../respaldos (~/bryan/rrhh_datos/respaldos).
+    respaldos_dir: str = ""
+
     # Registro de actividad
     nivel_log: str = "INFO"
     log_a_archivo: bool = True

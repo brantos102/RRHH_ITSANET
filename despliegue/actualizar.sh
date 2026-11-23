@@ -51,7 +51,14 @@ echo "  Rama: $RAMA · versión instalada: $(git rev-parse --short HEAD)"
 
 # ------------------------------------------------------- 2. qué trae
 paso "2. Qué trae la actualización"
-git fetch --quiet origin "$RAMA"
+# Sin preguntar usuario ni clave: si GitHub los pide, se explica y se para.
+export GIT_TERMINAL_PROMPT=0
+if ! git fetch --quiet origin "$RAMA"; then
+  error "No se pudo traer el código de GitHub ($(git remote get-url origin)).
+Si el repositorio se hizo privado, este servidor necesita su llave de solo lectura:
+  bash despliegue/repo_privado.sh
+(pasos en despliegue/actualizaciones/2026-11-23_02_fase1_seguridad_y_vigilancia.md). No se cambió nada."
+fi
 NUEVOS="$(git log --oneline HEAD..FETCH_HEAD || true)"
 if [ -z "$NUEVOS" ]; then
   echo "  El código ya está al día. Se revisan igual las migraciones y el servicio."

@@ -36,7 +36,7 @@ const CARGADORES = {
   depuracion: cargarDepuracion, "ingreso-firmas": cargarIngresoFirmas,
   pendientes: cargarPendientes, asistente: cargarAsistente, sedes: cargarSedes,
   actualizaciones: cargarActualizaciones, catalogo: cargarCatalogoOficial, masivo: cargarMasivo,
-  correo: cargarCorreo,
+  correo: cargarCorreo, salud: cargarSalud,
 };
 
 // Lo que es solo del administrador no se le ofrece a Talento Humano.
@@ -1984,6 +1984,102 @@ async function cargarCorreo() {
 $("co-actualizar").addEventListener("click", () => cargarCorreo().catch((e) => avisar(e.message, true)));
 $("co-fallidos").addEventListener("change", () => cargarCorreo().catch((e) => avisar(e.message, true)));
 $("co-buscar").addEventListener("keydown", (e) => { if (e.key === "Enter") cargarCorreo().catch((x) => avisar(x.message, true)); });
+/* ---------------------------------------------------- salud del sistema */
+const SALUD = {
+  ok: ["✓", "text-emerald-600", "bg-emerald-50 text-emerald-900", "Todo en orden"],
+  advertencia: ["!", "text-amber-600", "bg-amber-50 text-amber-900", "Hay algo que revisar"],
+  critico: ["✗", "text-rose-600", "bg-rose-50 text-rose-900", "Necesita atención ya"],
+  sin_dato: ["–", "text-slate-400", "bg-slate-50 text-slate-700", "Sin dato"],
+};
+const CORREGIR_EN = {
+  antiguedades: "Antigüedades", cotejo: "Cotejo de la carga", jefaturas: "Jefaturas", depuracion: "Depuración",
+  usuarios: "Usuarios", pendientes: "Pendientes por sede",
+};
+
+function pintarRevision(u) {
+  if (!u) {
+    $("sa-estado").innerHTML = `<p class="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">Todavía no hay ninguna
+      revisión. Pulse «Revisar ahora» o espere a la de mañana.</p>`;
+    $("sa-lista").innerHTML = "";
+    return;
+  }
+  const [, , tono, texto] = SALUD[u.estado];
+  $("sa-estado").innerHTML = `<p class="rounded-lg p-3 text-sm font-medium ${tono}">${texto}
+    <span class="font-normal">· revisado el ${fechaHora(u.creado_en)}${u.origen === "manual" ? " (a mano)" : ""}</span></p>`;
+  $("sa-lista").innerHTML = u.resultados.map((r) => `
+    <li class="flex gap-3 py-2.5">
+      <span class="w-4 shrink-0 text-center font-bold ${SALUD[r.estado][1]}">${SALUD[r.estado][0]}</span>
+      <div class="min-w-0 text-sm"><p class="font-medium">${esc(r.titulo)}</p>
+        <p class="text-slate-600">${esc(r.detalle)}</p>
+        ${r.que_hacer && r.estado !== "ok" ? `<p class="mt-0.5 text-xs text-slate-500">Qué hacer: ${esc(r.que_hacer)}</p>` : ""}
+      </div></li>`).join("");
+}
+
+async function cargarSalud() {
+  const d = await api.salud();
+  pintarRevision(d.ultima);
+  $("sa-historial").innerHTML = d.historial.length ? d.historial.slice().reverse().map((h) =>
+    `<span title="${esc(fechaHora(h.creado_en))} · ${SALUD[h.estado][3]}" class="h-3 w-3 rounded-sm ${
+      { ok: "bg-emerald-500", advertencia: "bg-amber-400", critico: "bg-rose-500" }[h.estado] || "bg-slate-300"}"></span>`).join("")
+    : `<span class="text-xs text-slate-500">Sin revisiones todavía.</span>`;
+  $("sa-ti").value = d.ti_correos.join(", ");
+  $("sa-ti").disabled = !d.puede_editar;
+  $("sa-ti-form").querySelectorAll("button").forEach((b) => b.classList.toggle("hidden", !d.puede_editar));
+  $("sa-ti-solo").classList.toggle("hidden", d.puede_editar);
+  const sel = $("ca-region");
+  if (sel.options.length === 1) {
+    (await sedesActivas()).forEach((x) => sel.add(new Option(x.sede, x.codigo)));
+  }
+  await cargarCalidad();
+}
+
+async function cargarCalidad() {
+  const d = await api.calidadDatos($("ca-region").value);
+  $("ca-tarjetas").innerHTML = d.indicadores.map((i) => {
+    const alerta = i.cantidad > 0;
+    const cambio = i.cambio ? `<span class="text-xs ${i.cambio > 0 ? "text-rose-600" : "text-emerald-600"}">
+        ${i.cambio > 0 ? "↑" : "↓"} ${Math.abs(i.cambio)} desde el último informe</span>` : "";
+    return `<article class="rounded-xl p-3.5 ring-1 ${alerta ? (i.importante ? "bg-rose-50 ring-rose-200" : "bg-amber-50 ring-amber-200")
+                                                     : "bg-slate-50 ring-slate-200"}">
+      <div class="flex items-baseline justify-between gap-2">
+        <p class="text-sm font-medium">${esc(i.titulo)}</p>
+        <p class="text-2xl font-semibold tabular-nums">${i.cantidad ?? "—"}</p></div>
+      ${cambio}
+      <p class="mt-1 text-xs leading-snug text-slate-600">${esc(i.que)}</p>
+      ${alerta ? `<button type="button" data-ir="${esc(i.donde)}" class="mt-2 text-xs font-medium text-sky-700 hover:underline">
+        Corregir en ${esc(CORREGIR_EN[i.donde] || i.donde)} →</button>` : ""}
+    </article>`;
+  }).join("");
+  $("ca-pie").textContent = d.ultimo_informe
+    ? `Último informe semanal: ${fechaHora(d.ultimo_informe)}.` : "Todavía no salió ningún informe semanal (sale los lunes).";
+}
+
+$("ca-region").addEventListener("change", () => cargarCalidad().catch((e) => avisar(e.message, true)));
+$("ca-tarjetas").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-ir]");
+  if (b) mostrar(b.dataset.ir);
+});
+$("sa-revisar").addEventListener("click", async () => {
+  const b = $("sa-revisar");
+  b.disabled = true; b.textContent = "Revisando…";
+  try { await api.saludRevisar(false); await cargarSalud(); }
+  catch (err) { avisar(err.message, true); }
+  finally { b.disabled = false; b.textContent = "Revisar ahora"; }
+});
+$("sa-ti-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const correos = $("sa-ti").value.split(/[,;\s]+/).filter(Boolean);
+  try { avisar((await api.saludCorreosTi(correos)).mensaje); await cargarSalud(); }
+  catch (err) { avisar(err.message, true); }
+});
+$("sa-probar-ti").addEventListener("click", async () => {
+  try {
+    const r = await api.saludRevisar(true);
+    avisar(r.avisados ? `Enviado a ${r.avisados} correo(s) de TI.` : "No hay correos de TI guardados.", !r.avisados);
+    await cargarSalud();
+  } catch (err) { avisar(err.message, true); }
+});
+
 $("di-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const ced = $("di-cedula").value.replace(/\D/g, ""), caja = $("di-resultado");

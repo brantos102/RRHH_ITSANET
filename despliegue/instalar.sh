@@ -10,6 +10,9 @@
 #                                   solo accesible desde el propio servidor.
 #   · rrhh-itsanet-tareas.timer     la tarea diaria (06:50, hora de Ecuador)
 #   · rrhh-itsanet-retencion.timer  la depuración mensual de bitácoras
+#   · rrhh-itsanet-respaldo.timer   el respaldo diario de la base y los adjuntos (02:30)
+#   · rrhh-itsanet-vigilancia.timer la revisión diaria del servidor, con aviso a TI (06:40)
+#   · /var/www/rrhh-itsanet/manual/ el manual de usuario (https://…:8444/manual/)
 #   · /var/www/rrhh-itsanet/        una COPIA de frontend/ para que Apache la sirva
 #   · /etc/apache2/sites-available/rrhh-itsanet.conf
 #                                   un sitio PROPIO en el puerto 8444 (HTTPS),
@@ -189,11 +192,38 @@ Persistent=true
 WantedBy=timers.target
 EOF
 }
-tarea tareas    "avisos diarios de vacaciones"     diaria    "*-*-* 06:50:00 America/Guayaquil"
-tarea retencion "depuración mensual de bitácoras"  retencion "*-*-01 05:30:00 America/Guayaquil"
+tarea tareas     "avisos diarios de vacaciones"     diaria     "*-*-* 06:50:00 America/Guayaquil"
+tarea retencion  "depuración mensual de bitácoras"  retencion  "*-*-01 05:30:00 America/Guayaquil"
+tarea vigilancia "revisión diaria del servidor"     vigilancia "*-*-* 06:40:00 America/Guayaquil"
+
+# El respaldo diario corre como root: mysqldump entra por el socket de MySQL
+# como en actualizar.sh. Deja los archivos a nombre de $USUARIO, solo para él.
+sudo tee /etc/systemd/system/rrhh-itsanet-respaldo.service >/dev/null <<UNIDAD
+[Unit]
+Description=RRHH ITSANET — respaldo diario de la base y los adjuntos
+After=mysql.service
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/bin/bash $RAIZ/despliegue/respaldo_diario.sh
+UNIDAD
+sudo tee /etc/systemd/system/rrhh-itsanet-respaldo.timer >/dev/null <<UNIDAD
+[Unit]
+Description=RRHH ITSANET — respaldo diario (programado)
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 America/Guayaquil
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIDAD
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now rrhh-itsanet-tareas.timer rrhh-itsanet-retencion.timer >/dev/null
+sudo systemctl enable --now rrhh-itsanet-tareas.timer rrhh-itsanet-retencion.timer \
+  rrhh-itsanet-vigilancia.timer rrhh-itsanet-respaldo.timer >/dev/null
 sudo systemctl enable "$SERVICIO" >/dev/null
 sudo systemctl restart "$SERVICIO"
 for _ in $(seq 1 20); do
@@ -224,6 +254,12 @@ fi
 # La web habla con el backend por /api, en el mismo sitio: sin CORS y sin
 # exponer el puerto interno.
 printf 'Object.assign(window.RRHH_CONFIG, { API: "/api" });\n' | sudo tee "$WEB/config.local.js" >/dev/null
+# El manual de usuario, servido por el propio sistema: con el repositorio
+# privado, GitHub Pages deja de publicarlo gratis.
+if [ -d "$RAIZ/manuales/usuario" ]; then
+  sudo install -d -m 755 "$WEB/manual"
+  sudo cp -a "$RAIZ/manuales/usuario/." "$WEB/manual/"
+fi
 sudo chown -R root:root "$WEB"
 sudo find "$WEB" -type d -exec chmod 755 {} + ; sudo find "$WEB" -type f -exec chmod 644 {} +
 echo "  $WEB actualizado desde frontend/"

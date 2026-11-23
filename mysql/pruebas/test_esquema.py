@@ -31,17 +31,17 @@ def nueva_persona(db, cedula=CEDULA_OK, **extra) -> str:
 
 
 # ---------------------------------------------------------- que esté todo
-def test_estan_las_53_tablas(db):
+def test_estan_las_54_tablas(db):
     """38 del sistema original, firmantes_rrhh (0009), sesiones (0010) y
     atenciones, asistente_respuestas y asistente_consultas (0011),
     tablero_vistas (0014), impresiones_papel y exportaciones (0015), areas,
     cargos, cargas_masivas y telefonos_adicionales (0016),
-    refutaciones_historial y refutacion_evidencias (0022) y
-    correos_enviados (0023)."""
+    refutaciones_historial y refutacion_evidencias (0022),
+    correos_enviados (0023) y vigilancia (0024)."""
     db.execute("""SELECT COUNT(*) AS n FROM information_schema.tables
                    WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'
                      AND table_name NOT IN ('schema_migraciones', 'secuencias')""")
-    assert db.fetchone()["n"] == 53
+    assert db.fetchone()["n"] == 54
 
 
 def test_ninguna_foranea_apunta_fuera_de_la_base(db):
@@ -71,7 +71,7 @@ def test_toda_la_base_esta_en_utf8mb4(db):
 
 
 def test_los_datos_de_referencia_cargaron(db):
-    esperado = {"regiones": 2, "ciudades_region": 55, "app_config": 33,
+    esperado = {"regiones": 2, "ciudades_region": 55, "app_config": 34,
                 "permission_types": 22, "legal_references": 37}
     for tabla, n in esperado.items():
         db.execute(f"SELECT COUNT(*) AS n FROM {tabla}")
