@@ -293,4 +293,19 @@ $("ficha-cerrar-sesiones").addEventListener("click", async () => {
   catch (err) { avisarFicha(err.message, true); }
 });
 
+// La cédula es con lo que la persona entra. Cambiarla en la base a mano deja
+// códigos y sesiones con la anterior y, si no se confirma, la persona queda
+// sin poder entrar sin que nadie sepa por qué. Aquí se valida y queda constancia.
+$("ficha-cambiar-cedula").addEventListener("click", async () => {
+  const nueva = (prompt("Cédula correcta (10 dígitos):") || "").replace(/\D/g, "");
+  if (!nueva) return;
+  const motivo = (prompt("¿Por qué se corrige? (queda en la bitácora; mínimo 10 caracteres)") || "").trim();
+  if (!motivo) return;
+  if (!confirm(`¿Cambiar la cédula a ${nueva}? Se cerrarán sus sesiones y desde ahora entrará con la nueva.`)) return;
+  try {
+    avisarFicha((await api.cambiarCedula(ID, nueva, motivo)).mensaje);
+    setTimeout(() => location.reload(), 1800);
+  } catch (err) { avisarFicha(err.message, true); }
+});
+
 cargar();

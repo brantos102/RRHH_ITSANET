@@ -433,6 +433,124 @@ async def cerrar_sesiones_de(user_id: uuid.UUID, request: Request, usuario: RRHH
     return {"mensaje": f"Se cerraron {n} sesión(es) de {(persona or {}).get('nombre', 'la persona')}."}
 
 
+# ------------------------------------------------ cambio de cédula y diagnóstico
+class CambioCedula(BaseModel):
+    cedula: str = Field(..., max_length=20)
+    motivo: str = Field(..., max_length=300)
+
+
+@router.post("/admin/usuarios/{user_id}/cedula", tags=["Administración"])
+async def cambiar_cedula(user_id: uuid.UUID, datos: CambioCedula, request: Request,
+                         tareas: BackgroundTasks, usuario: RRHH) -> dict:
+    """Corrige la cédula de una persona desde el sistema, no desde la base.
+
+    La cédula es con lo que la persona ENTRA: cambiarla a mano en la base
+    dejaba códigos pedidos con la cédula anterior, sesiones abiertas con
+    ella y ninguna constancia, y si el cambio no se confirmaba (DBeaver en
+    modo manual) la persona quedaba sin poder entrar sin que nadie supiera
+    por qué. Aquí se valida, se cierran sus sesiones, se anulan sus códigos
+    pendientes, queda en la bitácora y se le avisa por correo."""
+    from ..cedula import es_cedula_valida
+    nueva = normalizar_cedula(datos.cedula)
+    motivo = " ".join((datos.motivo or "").split())
+    if not es_cedula_valida(nueva):
+        raise HTTPException(status_code=422, detail={
+            "mensaje": "Esa cédula no es válida: revise los 10 dígitos (el último es de verificación)."})
+    if len(motivo) < 10:
+        raise HTTPException(status_code=422, detail={
+            "mensaje": "Explique por qué se corrige la cédula (mínimo 10 caracteres): queda en la bitácora."})
+    persona = await obtener_uno("SELECT id, nombre, cedula, email FROM users WHERE id = %s", (str(user_id),))
+    if persona is None:
+        raise HTTPException(status_code=404, detail={"mensaje": "No se encontró a esa persona."})
+    if persona["cedula"] == nueva:
+        raise HTTPException(status_code=409, detail={"mensaje": "Esa ya es su cédula: no hay nada que cambiar."})
+    otra = await obtener_uno("SELECT nombre, activo FROM users WHERE cedula = %s AND id <> %s",
+                             (nueva, str(user_id)))
+    if otra:
+        raise HTTPException(status_code=409, detail={
+            "mensaje": f"Esa cédula ya es de {otra['nombre']}{'' if otra['activo'] else ' (inactiva)'}. "
+                       "Dos personas no pueden tener la misma cédula."})
+    anterior = persona["cedula"]
+    async with transaccion():
+        await ejecutar("UPDATE users SET cedula = %s WHERE id = %s", (nueva, str(user_id)))
+        await ejecutar(
+            """UPDATE auth_otp SET anulado_en = NOW(6)
+                WHERE cedula = %s AND consumido_en IS NULL AND anulado_en IS NULL""", (anterior,))
+    cerradas = await sesiones.cerrar_todas(str(user_id), "talento_humano", str(usuario["id"]))
+    await registrar(request, "cedula_corregida", user_id=str(usuario["id"]), cedula=usuario["cedula"],
+                    entidad="users", entidad_id=str(user_id),
+                    detalle={"anterior": anterior, "nueva": nueva, "motivo": motivo, "sesiones_cerradas": cerradas})
+    if persona["email"]:
+        tareas.add_task(notificaciones.avisar_cedula_corregida, persona["email"], persona["nombre"],
+                        nueva[-4:], usuario["nombre"])
+    return {"mensaje": f"Cédula de {persona['nombre']} corregida. Desde ahora entra con la nueva"
+                       + (f"; se cerraron {cerradas} sesión(es)." if cerradas else ".")
+                       + (" Se le avisó por correo." if persona["email"] else " No tiene correo: avísele usted.")}
+
+
+@router.get("/admin/diagnostico-ingreso", tags=["Administración"])
+async def diagnostico_ingreso(cedula: str, usuario: RRHH) -> dict:
+    """«¿Por qué no le llega el código?» La pantalla de ingreso responde lo
+    mismo exista o no la cédula (para no revelar quién está registrado), así
+    que Talento Humano necesita ver aquí el motivo real."""
+    ced = normalizar_cedula(cedula)
+    pasos: list[dict] = []
+
+    def paso(ok: bool, texto: str, que_hacer: str | None = None) -> None:
+        pasos.append({"ok": ok, "texto": texto, "que_hacer": que_hacer})
+
+    p = await obtener_uno(
+        """SELECT id, nombre, email, activo, correo_pendiente, fecha_salida FROM users WHERE cedula = %s""", (ced,))
+    from ..cedula import es_cedula_valida
+    if not es_cedula_valida(ced):
+        paso(False, "La cédula escrita no es válida (10 dígitos con dígito verificador).",
+             "Revise que la persona escriba bien su cédula.")
+    if p is None:
+        paso(False, "No hay ninguna persona registrada con esa cédula.",
+             "Si se cambió en la base, compruebe que el cambio se guardó (en DBeaver: «Commit»). "
+             "Mejor: corríjala desde su ficha con «Cambiar cédula».")
+        return {"cedula": ced, "persona": None, "pasos": pasos, "llega": False}
+    paso(True, f"Está registrada: {p['nombre']}.")
+    if not p["activo"]:
+        paso(False, "La ficha está inactiva" + (f" (salida el {p['fecha_salida']:%d/%m/%Y})" if p["fecha_salida"] else "")
+             + ": no puede entrar.", "Si sigue trabajando, reactívela en su ficha.")
+    else:
+        paso(True, "La ficha está activa.")
+    if not p["email"]:
+        paso(False, "No tiene correo registrado: el código no tiene a dónde ir.",
+             "Registre su correo en su ficha, o que use «primer ingreso» en la pantalla de acceso.")
+    else:
+        paso(True, f"Correo registrado: {enmascarar(p['email'])}"
+             + (" (pendiente de confirmar; el código igual se envía ahí)" if p["correo_pendiente"] else "") + ".")
+    conteo = await acceso.codigos_sin_usar(ced, None)
+    limite = get_settings().otp_max_envios_hora
+    if conteo["por_cedula"] >= limite:
+        paso(False, f"Pidió {conteo['por_cedula']} códigos en la última hora sin usar ninguno: está bloqueado por "
+             "una hora.", "Que espere una hora, o que use el último código que le llegó.")
+    import hashlib
+    ultimo = None
+    if p["email"]:
+        ultimo = await obtener_uno(
+            """SELECT creado_en, resultado, error, puerto FROM correos_enviados
+                WHERE destino_hash = %s AND asunto LIKE 'Código de acceso%%' ORDER BY id DESC LIMIT 1""",
+            (hashlib.sha256(p["email"].strip().lower().encode()).hexdigest(),))
+        if ultimo is None:
+            paso(False, "No consta ningún código enviado a su correo en los últimos 90 días.",
+                 "Pídale que solicite el código ahora y vuelva a revisar aquí.")
+        elif ultimo["resultado"] == "enviado":
+            paso(True, f"Último código enviado el {ultimo['creado_en']:%d/%m/%Y a las %H:%M}: el servidor de correo lo "
+                 "aceptó.", "Si no lo ve, que revise la carpeta de no deseado (spam) y que el correo registrado sea "
+                 "el que usa.")
+        elif ultimo["resultado"] == "fallido":
+            paso(False, f"El último código ({ultimo['creado_en']:%d/%m/%Y %H:%M}) NO salió: {ultimo['error'] or 'error'}.",
+                 "Revise Administración › Correo del sistema y avise a TI.")
+        else:
+            paso(False, "El sistema está en modo de prueba: los correos no salen.",
+                 "TI debe configurar el envío real (despliegue/configurar_correo.sh).")
+    llega = all(x["ok"] for x in pasos)
+    return {"cedula": ced, "persona": {"id": str(p["id"]), "nombre": p["nombre"]}, "pasos": pasos, "llega": llega}
+
+
 # ---------------------------------------------------------------- alta guiada
 # 230 de las 351 personas de la planilla no tienen correo registrado, y el
 # acceso es por código al correo. No se les puede avisar en la pantalla de

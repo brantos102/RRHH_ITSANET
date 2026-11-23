@@ -1984,6 +1984,23 @@ async function cargarCorreo() {
 $("co-actualizar").addEventListener("click", () => cargarCorreo().catch((e) => avisar(e.message, true)));
 $("co-fallidos").addEventListener("change", () => cargarCorreo().catch((e) => avisar(e.message, true)));
 $("co-buscar").addEventListener("keydown", (e) => { if (e.key === "Enter") cargarCorreo().catch((x) => avisar(x.message, true)); });
+$("di-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const ced = $("di-cedula").value.replace(/\D/g, ""), caja = $("di-resultado");
+  if (!ced) return;
+  try {
+    const d = await api.diagnosticoIngreso(ced);
+    caja.innerHTML = `
+      <p class="rounded-lg p-3 text-sm font-medium ${d.llega ? "bg-emerald-50 text-emerald-900" : "bg-rose-50 text-rose-900"}">
+        ${d.llega ? "Todo en orden: el código sale a su correo." : "El código no le llega por lo marcado abajo."}</p>
+      <ul class="mt-2 space-y-1.5 text-sm">${d.pasos.map((x) => `
+        <li class="flex gap-2"><span class="${x.ok ? "text-emerald-600" : "text-rose-600"}">${x.ok ? "✓" : "✗"}</span>
+          <span>${esc(x.texto)}${x.que_hacer ? `<span class="block text-xs text-slate-500">${esc(x.que_hacer)}</span>` : ""}</span></li>`).join("")}
+      </ul>
+      ${d.persona ? `<a href="persona.html?id=${encodeURIComponent(d.persona.id)}" class="mt-2 inline-block text-xs font-medium text-sky-700 hover:underline">Abrir su ficha</a>` : ""}`;
+    caja.classList.remove("hidden");
+  } catch (err) { avisar(err.message, true); }
+});
 $("co-probar").addEventListener("click", async () => {
   const b = $("co-probar"), caja = $("co-resultado");
   b.disabled = true; b.textContent = "Enviando…";

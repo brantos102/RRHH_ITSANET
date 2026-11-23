@@ -522,6 +522,9 @@ export const api = {
   sesionesDe: (userId) => peticion(`/auth/admin/usuarios/${userId}/sesiones`),
   cerrarSesionesDe: (userId) =>
     peticion(`/auth/admin/usuarios/${userId}/cerrar-sesiones`, { method: "POST" }),
+  cambiarCedula: (userId, cedula, motivo) =>
+    peticion(`/auth/admin/usuarios/${userId}/cedula`, { method: "POST", body: JSON.stringify({ cedula, motivo }) }),
+  diagnosticoIngreso: (cedula) => peticion(`/auth/admin/diagnostico-ingreso?cedula=${encodeURIComponent(cedula)}`),
   catalogoCargos: () => peticion("/catalogos/cargos"),
   proponerCargo: (cargo, departamento) =>
     peticion("/mi-ficha/cargo", { method: "POST", body: JSON.stringify({ cargo, departamento }) }),

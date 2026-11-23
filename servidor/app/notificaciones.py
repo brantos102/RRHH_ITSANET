@@ -717,3 +717,23 @@ async def avisar_revision_resuelta(destino: str, nombre: str, registro: dict, ac
         await correo.enviar(destino, titulo, texto, _marco(titulo, cuerpo))
     except Exception:  # noqa: BLE001
         log.exception("No se pudo avisar la respuesta de la revisión del historial")
+
+
+async def avisar_cedula_corregida(destino: str, nombre: str, ultimos4: str, quien: str) -> None:
+    """A la persona: Talento Humano corrigió su cédula; desde ahora entra con
+    la nueva. Solo los últimos 4 dígitos: el correo puede reenviarse."""
+    from html import escape
+    titulo = "Se corrigió su cédula en el sistema de Permisos y Vacaciones"
+    cuerpo = (f'<p style="margin:0 0 12px;font-size:14px;color:#475569">Hola {escape(nombre)}:</p>'
+              f'<p style="margin:0;font-size:14px;color:#475569">{escape(quien)}, de Talento Humano, corrigió la '
+              f"cédula con la que usted ingresa. Desde ahora entre con la cédula que termina en "
+              f"<b>{escape(ultimos4)}</b>. Por seguridad se cerraron sus sesiones abiertas.</p>"
+              '<p style="margin:14px 0 0;font-size:13px;color:#9a3412">Si usted no pidió este cambio, avise de '
+              "inmediato a Talento Humano.</p>")
+    texto = (f"{titulo}\n\nHola {nombre}: {quien}, de Talento Humano, corrigió la cédula con la que usted ingresa. "
+             f"Desde ahora entre con la cédula que termina en {ultimos4}.\n\n"
+             "Si usted no pidió este cambio, avise de inmediato a Talento Humano.\n")
+    try:
+        await correo.enviar(destino, titulo, texto, _marco(titulo, cuerpo))
+    except Exception:  # noqa: BLE001
+        log.exception("No se pudo avisar la corrección de cédula")
