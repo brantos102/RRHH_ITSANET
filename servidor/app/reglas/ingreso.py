@@ -51,6 +51,11 @@ async def pendientes(user_id) -> list[str]:
     campos = await campos_ficha_inicial()
     if not campos:
         return []
+    # El personal de seguridad es de otra empresa: no tiene ficha laboral aquí
+    # y no se le piden fecha de nacimiento, jefe ni contacto de emergencia.
+    quien = await obtener_uno("SELECT rol FROM users WHERE id = %s", (str(user_id),))
+    if quien and quien["rol"] == "guardia":
+        return []
     u = await obtener_uno(
         """SELECT u.fecha_nacimiento IS NULL AS sin_nacimiento,
                   u.fecha_ingreso_confirmada_en IS NULL AS ingreso_sin_confirmar,

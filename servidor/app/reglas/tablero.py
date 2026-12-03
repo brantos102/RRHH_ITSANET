@@ -23,7 +23,7 @@ async def _ausentes_hoy(_: dict) -> dict:
         """SELECT COUNT(*) AS cifra,
                   COALESCE(SUM(r.tipo = 'vacacion'), 0) AS vacaciones,
                   COALESCE(SUM(r.tipo <> 'vacacion'), 0) AS permisos,
-                  (SELECT COUNT(*) FROM users WHERE activo) AS de
+                  (SELECT COUNT(*) FROM users WHERE activo AND rol <> 'guardia') AS de
              FROM requests r
             WHERE r.estado = 'aprobado'
               AND CURRENT_DATE() BETWEEN r.fecha_inicio AND r.fecha_fin""")
@@ -38,7 +38,9 @@ async def _activos(ajustes: dict) -> dict:
                   COALESCE(SUM(u.fecha_ingreso >= d.desde), 0) AS altas,
                   COALESCE(SUM(u.fecha_salida IS NOT NULL AND u.fecha_salida >= d.desde), 0) AS bajas
              FROM users u
-             CROSS JOIN (SELECT CURRENT_DATE() - INTERVAL %s MONTH AS desde) d""", (meses,))
+             -- El personal de seguridad es de otra empresa: no cuenta en la planilla.
+             CROSS JOIN (SELECT CURRENT_DATE() - INTERVAL %s MONTH AS desde) d
+            WHERE u.rol <> 'guardia'""", (meses,))
     return {"cifra": f["cifra"], "detalle": {"altas": f["altas"], "bajas": f["bajas"], "meses": meses}}
 
 
@@ -62,11 +64,11 @@ async def _por_aprobar(ajustes: dict) -> dict:
 async def _sin_jefe(_: dict) -> dict:
     f = await obtener_uno(
         """SELECT COUNT(*) AS cifra,
-                  (SELECT COUNT(*) FROM users WHERE activo) AS de,
+                  (SELECT COUNT(*) FROM users WHERE activo AND rol <> 'guardia') AS de,
                   (SELECT COUNT(*) FROM requests r JOIN users u2 ON u2.id = r.user_id
                     WHERE u2.jefe_id IS NULL AND u2.activo
                       AND r.estado IN ('pendiente_jefe', 'pendiente_rrhh')) AS abiertas
-             FROM users u WHERE u.activo AND u.jefe_id IS NULL""")
+             FROM users u WHERE u.activo AND u.rol <> 'guardia' AND u.jefe_id IS NULL""")
     return {"cifra": f["cifra"], "detalle": {"de": f["de"], "con_solicitudes_abiertas": f["abiertas"]}}
 
 
@@ -82,7 +84,7 @@ async def _pasivo(ajustes: dict) -> dict:
                     AS promedio,
                   COALESCE(SUM(u.dias_vacaciones > %s), 0) AS pasan,
                   ROUND(COALESCE(MAX(u.dias_vacaciones), 0), 0) AS el_mas_alto
-             FROM users u WHERE u.activo""", (umbral,))
+             FROM users u WHERE u.activo AND u.rol <> 'guardia'""", (umbral,))
     return {"cifra": f["cifra"],
             "detalle": {"personas": f["personas"], "promedio": f["promedio"],
                         "pasan_del_umbral": f["pasan"],
@@ -99,9 +101,10 @@ async def _crecimiento(ajustes: dict) -> dict:
                 meses AS (SELECT DATE_FORMAT(CURRENT_DATE() - INTERVAL k MONTH, '%%Y-%%m-01') AS mes FROM n)
            SELECT DATE_FORMAT(m.mes, '%%Y-%%m') AS mes,
                   (SELECT COUNT(*) FROM users u
-                    WHERE DATE_FORMAT(u.fecha_ingreso, '%%Y-%%m') = DATE_FORMAT(m.mes, '%%Y-%%m')) AS altas,
+                    WHERE u.rol <> 'guardia'
+                      AND DATE_FORMAT(u.fecha_ingreso, '%%Y-%%m') = DATE_FORMAT(m.mes, '%%Y-%%m')) AS altas,
                   (SELECT COUNT(*) FROM users u
-                    WHERE u.fecha_salida IS NOT NULL
+                    WHERE u.fecha_salida IS NOT NULL AND u.rol <> 'guardia'
                       AND DATE_FORMAT(u.fecha_salida, '%%Y-%%m') = DATE_FORMAT(m.mes, '%%Y-%%m')) AS bajas
              FROM meses m
             ORDER BY m.mes""", (max(meses, 1),))
@@ -113,11 +116,11 @@ async def _crecimiento(ajustes: dict) -> dict:
 async def _por_area(ajustes: dict) -> dict:
     cuantas = _entero(ajustes, "cuantas", 10)
     total = await obtener_uno(
-        "SELECT COUNT(DISTINCT COALESCE(departamento, '(sin área)')) AS n FROM users WHERE activo")
+        "SELECT COUNT(DISTINCT COALESCE(departamento, '(sin área)')) AS n FROM users WHERE activo AND rol <> 'guardia'")
     areas = await obtener_todos(
         """SELECT COALESCE(departamento, '(sin área)') AS area, COUNT(*) AS personas,
                   ROUND(COALESCE(SUM(dias_vacaciones), 0), 0) AS dias
-             FROM users WHERE activo
+             FROM users WHERE activo AND rol <> 'guardia'
             GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT %s""", (cuantas,))
     return {"cifra": total["n"], "detalle": {"areas": areas}}
 
@@ -130,7 +133,7 @@ async def _expedientes(_: dict) -> dict:
                   COALESCE(SUM(u.jefe_id IS NULL), 0) AS sin_jefe,
                   COALESCE(SUM(NOT COALESCE(u.ficha_completa, FALSE)), 0) AS incompleta,
                   COUNT(*) AS de
-             FROM users u WHERE u.activo""")
+             FROM users u WHERE u.activo AND u.rol <> 'guardia'""")
     return {"cifra": f["cifra"],
             "detalle": {"sin_correo": f["sin_correo"], "sin_jefe": f["sin_jefe"],
                         "ficha_incompleta": f["incompleta"], "de": f["de"]}}
@@ -157,7 +160,7 @@ async def _cuota_discapacidad(ajustes: dict) -> dict:
         """SELECT COALESCE(SUM(u.tiene_discapacidad), 0) AS con_discapacidad,
                   COALESCE(SUM(u.sustituto_discapacidad AND NOT u.tiene_discapacidad), 0) AS sustitutos,
                   COUNT(*) AS de
-             FROM users u WHERE u.activo""")
+             FROM users u WHERE u.activo AND u.rol <> 'guardia'""")
     requeridas = int(-(-f["de"] * porcentaje // 100)) if f["de"] >= 25 else 0   # hacia arriba
     cuentan = int(f["con_discapacidad"]) + int(f["sustitutos"])
     return {"cifra": cuentan,
@@ -206,20 +209,20 @@ navegador. Y todo es agregado: no hay dimensión «persona».
 
 # (origen, valor, fecha del hecho o None, descripción)
 MEDIDAS: dict[str, dict[str, Any]] = {
-    "personas": {"titulo": "Personas activas", "desde": "users u", "donde": "u.activo",
+    "personas": {"titulo": "Personas activas", "desde": "users u", "donde": "u.activo AND u.rol <> 'guardia'",
                  "valor": "COUNT(*)", "fecha": None},
-    "saldo_dias": {"titulo": "Días de vacaciones por gozar", "desde": "users u", "donde": "u.activo",
+    "saldo_dias": {"titulo": "Días de vacaciones por gozar", "desde": "users u", "donde": "u.activo AND u.rol <> 'guardia'",
                    "valor": "ROUND(SUM(u.dias_vacaciones), 1)", "fecha": None},
-    "saldo_promedio": {"titulo": "Saldo promedio (días)", "desde": "users u", "donde": "u.activo",
+    "saldo_promedio": {"titulo": "Saldo promedio (días)", "desde": "users u", "donde": "u.activo AND u.rol <> 'guardia'",
                        "valor": "ROUND(AVG(u.dias_vacaciones), 1)", "fecha": None},
     "dias_gozados": {"titulo": "Días de vacaciones gozados",
                      "desde": "v_historial_vacaciones h JOIN users u ON u.id = h.user_id",
                      "donde": "TRUE", "valor": "ROUND(SUM(h.dias), 1)", "fecha": "h.fecha_inicio"},
     "solicitudes": {"titulo": "Solicitudes", "desde": "requests r JOIN users u ON u.id = r.user_id",
                     "donde": "TRUE", "valor": "COUNT(*)", "fecha": "DATE(r.created_at)"},
-    "altas": {"titulo": "Ingresos (altas)", "desde": "users u", "donde": "u.fecha_ingreso IS NOT NULL",
+    "altas": {"titulo": "Ingresos (altas)", "desde": "users u", "donde": "u.fecha_ingreso IS NOT NULL AND u.rol <> 'guardia'",
               "valor": "COUNT(*)", "fecha": "u.fecha_ingreso"},
-    "bajas": {"titulo": "Salidas (bajas)", "desde": "users u", "donde": "u.fecha_salida IS NOT NULL",
+    "bajas": {"titulo": "Salidas (bajas)", "desde": "users u", "donde": "u.fecha_salida IS NOT NULL AND u.rol <> 'guardia'",
               "valor": "COUNT(*)", "fecha": "u.fecha_salida"},
 }
 

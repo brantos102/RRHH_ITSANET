@@ -54,7 +54,7 @@ async def generar_alertas_vacaciones() -> list[dict[str, Any]]:
         # pierdan —no se pierden— sino porque acumular años sin descansar es
         # lo que el Art. 75 no quiere.
         for r in await obtener_todos(
-                "SELECT id, nombre, dias_vacaciones FROM users WHERE activo AND dias_vacaciones >= %s",
+                "SELECT id, nombre, dias_vacaciones FROM users WHERE activo AND rol <> 'guardia' AND dias_vacaciones >= %s",
                 (umbral,)):
             if await _avisar(
                     r["id"], "saldo_alto", "advertencia",
@@ -71,7 +71,8 @@ async def generar_alertas_vacaciones() -> list[dict[str, Any]]:
         # nada, lo no gozado se paga (Art. 76).
         for r in await obtener_todos(
                 """SELECT user_id, nombre, periodos_sin_gozar, dias_de_anios_cumplidos,
-                          desde_cuando_arrastra FROM v_acumulacion_excesiva"""):
+                          desde_cuando_arrastra FROM v_acumulacion_excesiva a
+                    WHERE NOT EXISTS (SELECT 1 FROM users g WHERE g.id = a.user_id AND g.rol = 'guardia')"""):
             clave = f"acumulacion:{r['user_id']}:{mes}"
             if await _avisar(
                     r["user_id"], "vacaciones_acumuladas", "advertencia",
@@ -102,7 +103,7 @@ async def generar_alertas_vacaciones() -> list[dict[str, Any]]:
         for r in await obtener_todos(
                 """SELECT p.id, p.user_id, p.periodo, p.dias_saldo, p.vence_en, u.nombre
                      FROM vacation_periods p JOIN users u ON u.id = p.user_id
-                    WHERE p.caducado AND u.activo AND p.dias_saldo > 0
+                    WHERE p.caducado AND u.activo AND u.rol <> 'guardia' AND p.dias_saldo > 0
                       AND p.vence_en >= CURRENT_DATE() - INTERVAL 30 DAY"""):
             clave = f"caducado:{r['id']}"
             if await _avisar(

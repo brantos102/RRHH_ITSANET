@@ -25,7 +25,9 @@ from ..db import ejecutar, insertar, obtener_todos, obtener_uno
 
 log = logging.getLogger("rrhh.calidad")
 
-_REGION = "(%(region)s IS NULL OR COALESCE(u.region, 'sierra') = %(region)s)"
+# El personal de seguridad es de otra empresa: no entra en la calidad de los
+# datos de la planilla (no tiene jefe, ficha ni vacaciones aquí).
+_REGION = "(%(region)s IS NULL OR COALESCE(u.region, 'sierra') = %(region)s) AND u.rol <> 'guardia'"
 
 # clave, título, qué hacer, sección de Administración donde se corrige, SQL que cuenta
 INDICADORES: list[tuple[str, str, str, str, str]] = [

@@ -122,7 +122,9 @@ def _en(columna: str, valores: list[str], params: list) -> str:
 
 def _donde(f: Filtros) -> tuple[str, list]:
     """Condiciones sobre `u` (users) y `g` (regiones). Solo marcadores %s."""
-    c, p = [], []
+    # El personal de seguridad es de otra empresa: no es parte de la planilla
+    # que se exporta (sus datos de garita están en Administración › Seguridad).
+    c, p = ["u.rol <> 'guardia'"], []
     if f.estado == "activos":
         c.append("u.activo")
     elif f.estado == "inactivos":

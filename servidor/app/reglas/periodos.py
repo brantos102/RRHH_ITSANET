@@ -63,7 +63,7 @@ async def generar_periodos_vacaciones(user_id) -> int:
     """
     async with transaccion():
         u = await obtener_uno(
-            """SELECT fecha_ingreso, anios_cumplidos(fecha_ingreso) AS anios,
+            """SELECT fecha_ingreso, rol, anios_cumplidos(fecha_ingreso) AS anios,
                       cfg_int('fines_semana_obligatorios') AS fds,
                       cfg_int('acumulacion_max_anios') AS acumulacion,
                       caducidad_activa() AS caduca, CURRENT_DATE() AS hoy
@@ -71,6 +71,10 @@ async def generar_periodos_vacaciones(user_id) -> int:
             (user_id,))
         if u is None or u["fecha_ingreso"] is None:
             raise ReglaDeNegocio(f"Usuario {user_id} no existe")
+        # El personal de seguridad es de una empresa contratada: sus vacaciones
+        # las lleva esa empresa. Aquí no se le devengan días.
+        if u["rol"] == "guardia":
+            return 0
 
         ingreso: dt.date = u["fecha_ingreso"]
         anios = max(u["anios"] or 0, 0)
@@ -175,7 +179,8 @@ async def devengar_todos() -> dict[str, int]:
     desde el sexto, hasta 15 adicionales; CT Art. 69).
     """
     personas = await obtener_todos(
-        "SELECT id FROM users WHERE activo AND fecha_ingreso IS NOT NULL AND fecha_ingreso <= CURRENT_DATE()")
+        "SELECT id FROM users WHERE activo AND rol <> 'guardia' "
+        "AND fecha_ingreso IS NOT NULL AND fecha_ingreso <= CURRENT_DATE()")
     al_dia = errores = 0
     for p in personas:
         try:
@@ -208,6 +213,11 @@ async def cargar_saldo_inicial(user_id, saldo_real, fds_ya_consumidos: int = 0) 
     en la planilla, en vez de perderse.
     """
     saldo_real = Decimal(str(saldo_real))
+    # El personal de seguridad (empresa contratada) no tiene vacaciones aquí:
+    # el saldo de una planilla para un guardia no se carga.
+    quien = await obtener_uno("SELECT rol FROM users WHERE id = %s", (str(user_id),))
+    if quien and quien["rol"] == "guardia":
+        return Decimal(0)
     async with transaccion():
         await generar_periodos_vacaciones(user_id)
         await caducar_periodos_de(user_id)

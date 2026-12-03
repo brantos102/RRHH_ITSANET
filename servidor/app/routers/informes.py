@@ -130,7 +130,7 @@ async def dimensiones(usuario: Analista) -> dict:
             "where activo and departamento is not null order by 1"),
         "cargos": await valores(
             "select distinct cargo as v from users where activo and cargo is not null order by 1"),
-        "personas": await personas("select id, nombre from users where activo order by nombre"),
+        "personas": await personas("select id, nombre from users where activo and rol <> 'guardia' order by nombre"),
         "jefes": await personas(
             "select id, nombre from users where activo and rol in ('jefe','rrhh','admin') order by nombre"),
         "tipos_permiso": await valores(

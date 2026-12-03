@@ -64,7 +64,8 @@ async def test_cada_cifra_viene_con_la_hora_en_que_se_calculo(cliente, rrhh_auth
 async def test_los_activos_son_los_activos(cliente, rrhh_auth):
     cuerpo = (await cliente.get("/tablero", headers=rrhh_auth)).json()
     activos = {b["clave"]: b for b in cuerpo["bloques"]}["activos"]
-    real = await obtener_uno("select count(*) as n from users where activo")
+    # El personal de seguridad es de una empresa contratada: no cuenta en la planilla.
+    real = await obtener_uno("select count(*) as n from users where activo and rol <> 'guardia'")
     assert activos["cifra"] == real["n"]
 
 
@@ -74,7 +75,7 @@ async def test_sin_jefe_cuenta_a_los_que_no_tienen_jefe(cliente, rrhh_auth, jefe
     d = {b["clave"]: b for b in
          (await cliente.get("/tablero", headers=rrhh_auth)).json()["bloques"]}["sin_jefe"]
     real = await obtener_uno(
-        "select count(*) as n from users where activo and jefe_id is null")
+        "select count(*) as n from users where activo and rol <> 'guardia' and jefe_id is null")
     assert d["cifra"] == real["n"]
 
     await ejecutar("update users set jefe_id = null where id = %s", (empleado["id"],))

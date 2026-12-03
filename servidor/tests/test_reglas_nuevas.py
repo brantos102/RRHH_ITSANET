@@ -255,15 +255,16 @@ async def test_un_feriado_dentro_del_rango_no_invalida_la_semana(cliente, auth, 
     """
     await ejecutar("update app_config set valor = %s where clave = 'vacaciones_feriados_cuentan'",
                    (feriados_cuentan,))
-    feriado = await obtener_uno(
+    # Una semana con UN solo feriado: la de fin de año, por ejemplo, tiene
+    # dos, y la prueba fallaba según la fecha en que se corría.
+    futuros = [f["fecha"] for f in await obtener_todos(
         """select fecha from feriados
-            where activo and fecha > current_date() + interval 30 day
-              and weekday(fecha) between 0 and 4
-            order by fecha limit 1"""
-    )
-    assert feriado, "el seed debe tener feriados futuros entre semana"
-
-    lunes = feriado["fecha"] - timedelta(days=feriado["fecha"].weekday())
+            where activo and fecha > current_date() + interval 30 day order by fecha""")]
+    lunes = next((f - timedelta(days=f.weekday()) for f in futuros
+                  if f.weekday() <= 4 and sum(1 for g in futuros
+                                              if 0 <= (g - (f - timedelta(days=f.weekday()))).days <= 6) == 1),
+                 None)
+    assert lunes, "el seed debe tener feriados futuros entre semana"
     r = await cliente.post("/solicitudes", headers=auth, json={
         "tipo": "vacacion", "fecha_inicio": str(lunes),
         "fecha_fin": str(lunes + timedelta(days=6)),

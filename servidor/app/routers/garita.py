@@ -402,7 +402,7 @@ async def buscar_anfitrion(guardia: Guardia, q: str = "") -> list[dict]:
     return await obtener_todos(
         """select id, nombre, cargo, departamento
            from users
-           where activo and (nombre like %(q)s or cedula like %(c)s)
+           where activo and rol <> 'guardia' and (nombre like %(q)s or cedula like %(c)s)
            order by nombre limit 15""",
         {"q": f"%{q.strip()}%", "c": f"{normalizar_cedula(q)}%"},
     )

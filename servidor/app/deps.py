@@ -58,7 +58,32 @@ async def usuario_actual(
     # También en el scope: la línea final de cada petición la escribe un
     # middleware que corre en otro contexto y no vería la variable.
     request.state.quien = perfil["cedula"]
+    if perfil["rol"] == "guardia" and not permitido_a_garita(request.scope.get("path", "")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={
+            "mensaje": "Su usuario es de garita: solo puede habilitar salidas y registrar al personal temporal.",
+            "codigo": "solo_garita"})
     return perfil
+
+
+# El personal de seguridad es de una empresa contratada: no pide permisos ni
+# vacaciones aquí, no tiene ficha laboral ni ve datos de los colaboradores.
+# Lo que puede hacer es una lista cerrada; todo lo demás se le niega en el
+# servidor, aunque escriba la dirección a mano. Lo que hace queda a su nombre
+# y lo auditan Talento Humano y Finanzas.
+RUTAS_GARITA = (
+    "/garita/",                   # validar salidas por permiso, retornos y visitas
+    "/temporal",                  # entradas y salidas del personal temporal (lo de TH lo filtra su rol)
+    "/auth/me",                   # su sesión
+    "/auth/cerrar-sesion",
+    "/auth/mis-sesiones",
+    "/auth/mis-notificaciones",
+)
+
+
+def permitido_a_garita(ruta: str) -> bool:
+    ruta = ruta[4:] if ruta.startswith("/api/") else ruta
+    return any(ruta == p.rstrip("/") or ruta.startswith(p if p.endswith("/") else p + "/") or ruta == p
+               for p in RUTAS_GARITA)
 
 
 def exigir_rol(*roles: str):

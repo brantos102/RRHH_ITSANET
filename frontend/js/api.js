@@ -114,6 +114,10 @@ async function peticion(ruta, opciones = {}) {
 
   if (!respuesta.ok) {
     const d = cuerpo.detail;
+    // Un guardia que llegó a una pantalla que no es la suya vuelve a la garita.
+    if (respuesta.status === 403 && d?.codigo === "solo_garita" && !location.pathname.endsWith("/garita.html")) {
+      location.replace("garita.html");
+    }
     let mensaje = "Ocurrió un error.";
     if (typeof d === "string") mensaje = d;
     else if (d && typeof d === "object" && d.mensaje) mensaje = d.mensaje;
@@ -386,6 +390,27 @@ export const api = {
     const cabecera = respuesta.headers.get("content-disposition") || "";
     const nombre = /filename="([^"]+)"/.exec(cabecera)?.[1]
       || `personal-temporal-${new Date().toISOString().slice(0, 10)}.${formato}`;
+    const url = URL.createObjectURL(await respuesta.blob());
+    Object.assign(document.createElement("a"), { href: url, download: nombre }).click();
+    URL.revokeObjectURL(url);
+    return nombre;
+  },
+
+  // Personal de seguridad (garita): guardias de la empresa contratada.
+  seguridad: () => peticion("/admin/seguridad"),
+  altaGuardia: (d) => peticion("/admin/seguridad/guardias", { method: "POST", body: JSON.stringify(d) }),
+  convertirASeguridad: (d) => peticion("/admin/seguridad/convertir", { method: "POST", body: JSON.stringify(d) }),
+  cambiarGuardia: (id, d) =>
+    peticion(`/admin/seguridad/guardias/${id}`, { method: "PATCH", body: JSON.stringify(d) }),
+  auditoriaGarita: (q) => peticion(`/admin/seguridad/auditoria?${new URLSearchParams(q)}`),
+  bajarAuditoriaGarita: async (formato, q) => {
+    const respuesta = await fetch(`${API}/admin/seguridad/auditoria.${formato}?${new URLSearchParams(q)}`, {
+      headers: { Authorization: `Bearer ${sesion.token}` },
+    });
+    if (!respuesta.ok) throw new ErrorApi("No se pudo generar el archivo.", respuesta.status);
+    const cabecera = respuesta.headers.get("content-disposition") || "";
+    const nombre = /filename="([^"]+)"/.exec(cabecera)?.[1]
+      || `registro-de-garita-${new Date().toISOString().slice(0, 10)}.${formato}`;
     const url = URL.createObjectURL(await respuesta.blob());
     Object.assign(document.createElement("a"), { href: url, download: nombre }).click();
     URL.revokeObjectURL(url);

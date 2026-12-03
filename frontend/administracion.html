@@ -45,6 +45,7 @@
       <button data-seccion="jefaturas" class="shrink-0 rounded-lg px-3 py-1.5 text-left text-sm font-medium">Jefaturas</button>
       <button data-seccion="cambios-ficha" class="shrink-0 rounded-lg px-3 py-1.5 text-left text-sm font-medium">Cambios de ficha</button>
       <button data-seccion="talento-humano" class="shrink-0 rounded-lg px-3 py-1.5 text-left text-sm font-medium">Talento Humano</button>
+      <button data-seccion="seguridad" class="shrink-0 rounded-lg px-3 py-1.5 text-left text-sm font-medium">Personal de seguridad</button>
       <button data-seccion="catalogo" class="shrink-0 rounded-lg px-3 py-1.5 text-left text-sm font-medium">Cargos y áreas</button>
       <button data-seccion="masivo" class="shrink-0 rounded-lg px-3 py-1.5 text-left text-sm font-medium">Actualización masiva</button>
       <button data-seccion="sedes" class="shrink-0 rounded-lg px-3 py-1.5 text-left text-sm font-medium">Sedes y regiones</button>
@@ -118,6 +119,109 @@
       </div>
       <p class="border-t border-slate-100 px-5 py-2 text-xs text-slate-500">Por protección de datos solo se guarda el destino
         enmascarado y el asunto sin códigos; se borra a los 90 días.</p>
+    </div>
+  </section>
+
+  <!-- ===== Personal de seguridad: guardias de la empresa contratada =====
+       No son personal de la empresa: aquí no piden permisos ni vacaciones. Solo
+       habilitan salidas y registran al personal temporal, y lo que hacen se audita. -->
+  <section data-panel="seguridad" class="hidden space-y-4">
+    <div class="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
+      <h2 class="font-medium">Personal de seguridad</h2>
+      <p class="mt-0.5 text-sm text-slate-600">Guardias de la empresa de seguridad contratada. En el sistema solo pueden
+        <b>habilitar la salida</b> de quien tiene un permiso aprobado y <b>registrar al personal temporal</b>. No piden
+        permisos ni vacaciones, no tienen ficha laboral y no cuentan en la planilla. Todo lo que registran queda a su nombre.</p>
+      <div class="mt-4 overflow-x-auto">
+        <table class="w-full min-w-[44rem] text-sm">
+          <thead><tr class="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
+            <th class="px-3 py-2">Guardia</th><th class="px-3 py-2">Empresa</th><th class="px-3 py-2">Sede</th>
+            <th class="px-3 py-2">Último ingreso</th><th class="px-3 py-2 text-right">Registros (30 días)</th>
+            <th class="px-3 py-2"></th></tr></thead>
+          <tbody id="sg-guardias" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
+      <h3 class="font-medium">Habilitar un guardia</h3>
+      <p class="mt-0.5 text-sm text-slate-600">Solo lo necesario para que entre y quede identificado. Entra con su
+        cédula y el código que le llega al correo.</p>
+      <form id="sg-alta" class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <input id="sg-cedula" inputmode="numeric" maxlength="13" required placeholder="Cédula"
+               class="rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-300">
+        <input id="sg-nombre" maxlength="120" required placeholder="Nombres y apellidos"
+               class="rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-300">
+        <input id="sg-correo" type="email" required placeholder="Correo para su código"
+               class="rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-300">
+        <input id="sg-empresa" list="sg-empresas" maxlength="120" required placeholder="Empresa de seguridad"
+               class="rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-300">
+        <div class="flex gap-2">
+          <select id="sg-sede" data-sedes class="min-w-0 flex-1 rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-300"></select>
+          <button class="rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800">Habilitar</button>
+        </div>
+      </form>
+      <datalist id="sg-empresas"></datalist>
+    </div>
+
+    <div id="sg-caja-candidatos" class="hidden rounded-2xl bg-amber-50 p-5 ring-1 ring-amber-200">
+      <h3 class="font-medium text-amber-950">Cargados como personal de la empresa, pero parecen del área de seguridad</h3>
+      <p class="mt-0.5 text-sm text-amber-900">Hoy ven permisos y vacaciones y tienen saldo, que no les corresponden.
+        Márquelos y páselos a personal de seguridad. No se borra nada: lo anterior queda como constancia. Quien tenga
+        solicitudes en trámite o personas a cargo se resuelve primero.</p>
+      <div class="mt-3 overflow-x-auto">
+        <table class="w-full min-w-[44rem] text-sm">
+          <thead><tr class="border-b border-amber-200 text-left text-xs uppercase tracking-wide text-amber-800">
+            <th class="px-3 py-2"><input type="checkbox" id="sg-todos" title="Marcar todos"></th>
+            <th class="px-3 py-2">Persona</th><th class="px-3 py-2">Cargo · área</th>
+            <th class="px-3 py-2 text-right">Saldo</th><th class="px-3 py-2">Pendiente</th></tr></thead>
+          <tbody id="sg-candidatos" class="divide-y divide-amber-100"></tbody>
+        </table>
+      </div>
+      <form id="sg-convertir" class="mt-3 flex flex-wrap gap-2">
+        <input id="sg-conv-empresa" list="sg-empresas" maxlength="120" required placeholder="Empresa de seguridad"
+               class="w-56 rounded-lg border-0 bg-white px-3 py-2 text-sm ring-1 ring-amber-300">
+        <input id="sg-conv-motivo" maxlength="300" required placeholder="Motivo (queda en la bitácora)"
+               class="min-w-0 flex-1 rounded-lg border-0 bg-white px-3 py-2 text-sm ring-1 ring-amber-300">
+        <button class="rounded-lg bg-amber-700 px-3 py-2 text-sm font-medium text-white hover:bg-amber-800">
+          Pasar a personal de seguridad</button>
+      </form>
+    </div>
+
+    <div class="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
+      <h3 class="font-medium">Registro de garita</h3>
+      <p class="mt-0.5 text-sm text-slate-600">Qué registró cada quien: salidas por permiso, salidas negadas, retornos,
+        visitas y entradas y salidas del personal temporal. Para la revisión de Talento Humano y para Finanzas.</p>
+      <form id="sg-audit" class="mt-3 flex flex-wrap items-end gap-2">
+        <label class="text-xs text-slate-500">Desde<input id="sg-desde" type="date"
+          class="mt-1 block rounded-lg border-0 bg-slate-50 px-3 py-1.5 text-sm ring-1 ring-slate-300"></label>
+        <label class="text-xs text-slate-500">Hasta<input id="sg-hasta" type="date"
+          class="mt-1 block rounded-lg border-0 bg-slate-50 px-3 py-1.5 text-sm ring-1 ring-slate-300"></label>
+        <label class="text-xs text-slate-500">Quién<select id="sg-quien"
+          class="mt-1 block rounded-lg border-0 bg-slate-50 px-3 py-1.5 text-sm ring-1 ring-slate-300">
+          <option value="">Todos</option></select></label>
+        <button class="rounded-lg bg-slate-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800">Ver</button>
+        <button type="button" data-bajar="xlsx" class="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-medium hover:bg-slate-200">Excel</button>
+        <button type="button" data-bajar="pdf" class="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-medium hover:bg-slate-200">PDF</button>
+      </form>
+      <p id="sg-aviso" class="mt-3 hidden rounded-lg bg-amber-50 p-3 text-sm text-amber-900"></p>
+      <div class="mt-3 overflow-x-auto">
+        <table class="w-full min-w-[44rem] text-sm">
+          <thead><tr class="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
+            <th class="px-3 py-2">Quién</th><th class="px-3 py-2 text-right">Salidas</th>
+            <th class="px-3 py-2 text-right">Negadas</th><th class="px-3 py-2 text-right">Retornos</th>
+            <th class="px-3 py-2 text-right">Visitas</th><th class="px-3 py-2 text-right">Temporal: entradas</th>
+            <th class="px-3 py-2 text-right">Temporal: salidas</th></tr></thead>
+          <tbody id="sg-resumen" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+      <details class="mt-3">
+        <summary class="cursor-pointer text-sm font-medium text-slate-700">Ver cada registro</summary>
+        <div class="mt-2 max-h-96 overflow-auto">
+          <table class="w-full min-w-[44rem] text-sm">
+            <tbody id="sg-eventos" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </details>
     </div>
   </section>
 

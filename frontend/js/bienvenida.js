@@ -9,6 +9,8 @@ import { api, sesion, esc, fecha, ErrorApi } from "./api.js";
 
 const $ = (id) => document.getElementById(id);
 if (!sesion.vigente) location.replace("index.html");
+// El personal de seguridad no tiene ficha laboral aquí.
+if (sesion.perfil?.rol === "guardia") location.replace("garita.html");
 
 const elegido = (grupo) => document.querySelector(`input[name="${grupo}"]:checked`)?.value || null;
 const soloDigitos = (e) => { e.target.value = e.target.value.replace(/\D/g, "").slice(0, 13); };

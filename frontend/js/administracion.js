@@ -36,7 +36,7 @@ const CARGADORES = {
   depuracion: cargarDepuracion, "ingreso-firmas": cargarIngresoFirmas,
   pendientes: cargarPendientes, asistente: cargarAsistente, sedes: cargarSedes,
   actualizaciones: cargarActualizaciones, catalogo: cargarCatalogoOficial, masivo: cargarMasivo,
-  correo: cargarCorreo, salud: cargarSalud,
+  correo: cargarCorreo, salud: cargarSalud, seguridad: cargarSeguridad,
 };
 
 // Lo que es solo del administrador no se le ofrece a Talento Humano.
@@ -1984,6 +1984,140 @@ async function cargarCorreo() {
 $("co-actualizar").addEventListener("click", () => cargarCorreo().catch((e) => avisar(e.message, true)));
 $("co-fallidos").addEventListener("change", () => cargarCorreo().catch((e) => avisar(e.message, true)));
 $("co-buscar").addEventListener("keydown", (e) => { if (e.key === "Enter") cargarCorreo().catch((x) => avisar(x.message, true)); });
+/* ------------------------------------------------- personal de seguridad */
+function filtroAuditoria() {
+  const q = { desde: $("sg-desde").value, hasta: $("sg-hasta").value };
+  if ($("sg-quien").value) q.guardia = $("sg-quien").value;
+  return q;
+}
+
+async function cargarSeguridad() {
+  const d = await api.seguridad();
+  $("sg-guardias").innerHTML = d.guardias.length ? d.guardias.map((g) => `
+    <tr class="${g.activo ? "" : "opacity-60"}">
+      <td class="px-3 py-2"><p class="font-medium">${esc(g.nombre)}</p>
+        <p class="text-xs text-slate-500">${esc(g.cedula)} · ${esc(g.email || "sin correo")}</p></td>
+      <td class="px-3 py-2">${esc(g.empresa || "—")}</td>
+      <td class="px-3 py-2">${esc(g.sede || g.region)}</td>
+      <td class="px-3 py-2 text-xs text-slate-600">${g.ultimo_ingreso ? fechaHora(g.ultimo_ingreso) : "Nunca"}</td>
+      <td class="px-3 py-2 text-right tabular-nums">${g.registros_30d}</td>
+      <td class="whitespace-nowrap px-3 py-2 text-right">
+        <button data-empresa-de="${esc(g.id)}" data-nombre="${esc(g.nombre)}" data-empresa="${esc(g.empresa || "")}"
+                class="mr-3 text-xs font-medium text-slate-600 hover:underline">Empresa</button>
+        <button data-guardia="${esc(g.id)}" data-activo="${g.activo ? 1 : 0}" data-nombre="${esc(g.nombre)}"
+                class="text-xs font-medium ${g.activo ? "text-rose-700" : "text-emerald-700"} hover:underline">
+          ${g.activo ? "Dar de baja" : "Habilitar otra vez"}</button></td>
+    </tr>`).join("")
+    : `<tr><td colspan="6" class="px-3 py-6 text-center text-sm text-slate-500">Todavía no hay guardias registrados.</td></tr>`;
+  $("sg-empresas").innerHTML = d.empresas.map((e) => `<option value="${esc(e)}">`).join("");
+  $("sg-caja-candidatos").classList.toggle("hidden", !d.candidatos.length);
+  $("sg-candidatos").innerHTML = d.candidatos.map((c) => {
+    const bloqueo = c.en_tramite ? `${c.en_tramite} solicitud(es) en trámite`
+      : c.a_cargo ? `${c.a_cargo} persona(s) a cargo` : "";
+    return `<tr>
+      <td class="px-3 py-2"><input type="checkbox" data-candidato="${esc(c.id)}" ${bloqueo ? "disabled" : ""}></td>
+      <td class="px-3 py-2"><a href="persona.html?id=${encodeURIComponent(c.id)}" class="font-medium hover:underline">${esc(c.nombre)}</a>
+        <p class="text-xs text-amber-800">${esc(c.cedula)} · ${esc(c.rol)}</p></td>
+      <td class="px-3 py-2">${esc([c.cargo, c.departamento].filter(Boolean).join(" · "))}</td>
+      <td class="px-3 py-2 text-right tabular-nums">${esc(String(c.saldo ?? 0))}</td>
+      <td class="px-3 py-2 text-xs ${bloqueo ? "font-medium text-rose-700" : "text-amber-800"}">${esc(bloqueo || "—")}</td></tr>`;
+  }).join("");
+  const sel = $("sg-quien");
+  const actual = sel.value;
+  sel.innerHTML = `<option value="">Todos</option>` +
+    d.guardias.map((g) => `<option value="${esc(g.id)}">${esc(g.nombre)}</option>`).join("");
+  sel.value = actual;
+  if (!$("sg-desde").value) {
+    const hoy = new Date();
+    $("sg-hasta").value = hoy.toISOString().slice(0, 10);
+    $("sg-desde").value = new Date(hoy.getFullYear(), hoy.getMonth(), 1).toISOString().slice(0, 10);
+  }
+  await cargarAuditoriaGarita();
+}
+
+async function cargarAuditoriaGarita() {
+  const d = await api.auditoriaGarita(filtroAuditoria());
+  const num = (n) => `<td class="px-3 py-2 text-right tabular-nums">${n || "—"}</td>`;
+  $("sg-resumen").innerHTML = d.resumen.length ? d.resumen.map((r) => `
+    <tr><td class="px-3 py-2"><p class="font-medium">${esc(r.responsable)}</p>
+      <p class="text-xs text-slate-500">${esc(r.empresa || r.rol)}</p></td>
+      ${num(r.salidas)}${num(r.negadas)}${num(r.retornos)}${num(r.visitas)}${num(r.temporal_entradas)}${num(r.temporal_salidas)}</tr>`).join("")
+    : `<tr><td colspan="7" class="px-3 py-6 text-center text-sm text-slate-500">Sin registros en esas fechas.</td></tr>`;
+  $("sg-eventos").innerHTML = d.eventos.map((e) => `
+    <tr><td class="whitespace-nowrap px-3 py-1.5 text-xs text-slate-500">${fechaHora(e.cuando)}</td>
+      <td class="px-3 py-1.5">${esc(e.responsable)}</td>
+      <td class="px-3 py-1.5">${esc(e.accion)}${e.folio ? ` <span class="text-xs text-slate-500">(Nº ${esc(String(e.folio))})</span>` : ""}</td>
+      <td class="px-3 py-1.5">${esc(e.persona || "")}</td>
+      <td class="px-3 py-1.5 text-xs text-slate-500">${esc(e.observacion || "")}</td></tr>`).join("");
+  const aviso = [
+    d.total > d.eventos.length ? `Se muestran ${d.eventos.length} de ${d.total} registros; el archivo los trae todos.` : "",
+    d.jornadas_sin_cerrar ? `${d.jornadas_sin_cerrar} jornada(s) de personal temporal sin salida registrada en estas fechas: ciérrelas antes de pasar el informe a Finanzas.` : "",
+  ].filter(Boolean).join(" ");
+  $("sg-aviso").textContent = aviso;
+  $("sg-aviso").classList.toggle("hidden", !aviso);
+}
+
+$("sg-alta").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const r = await api.altaGuardia({
+      cedula: $("sg-cedula").value.replace(/\D/g, ""), nombre: $("sg-nombre").value.trim(),
+      email: $("sg-correo").value.trim(), empresa: $("sg-empresa").value.trim(), region: $("sg-sede").value || "sierra",
+    });
+    avisar(r.mensaje);
+    e.target.reset();
+    await cargarSeguridad();
+  } catch (err) { avisar(err.message, true); }
+});
+$("sg-todos").addEventListener("change", (e) => {
+  document.querySelectorAll("[data-candidato]:not(:disabled)").forEach((c) => { c.checked = e.target.checked; });
+});
+$("sg-convertir").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const ids = [...document.querySelectorAll("[data-candidato]:checked")].map((c) => c.dataset.candidato);
+  if (!ids.length) return avisar("Marque a quién pasar a personal de seguridad.", true);
+  if (!confirm(`¿Pasar ${ids.length} persona(s) a personal de seguridad? Dejarán de ver permisos y vacaciones ` +
+               "y solo podrán usar la garita.")) return;
+  try {
+    const r = await api.convertirASeguridad({ ids, empresa: $("sg-conv-empresa").value.trim(),
+                                              motivo: $("sg-conv-motivo").value.trim() });
+    avisar(r.mensaje);
+    await cargarSeguridad();
+  } catch (err) { avisar(err.message, true); }
+});
+$("sg-guardias").addEventListener("click", async (e) => {
+  const emp = e.target.closest("[data-empresa-de]");
+  if (emp) {
+    const empresa = prompt(`Empresa de seguridad de ${emp.dataset.nombre}:`, emp.dataset.empresa);
+    if (!empresa || empresa.trim() === emp.dataset.empresa) return;
+    try {
+      avisar((await api.cambiarGuardia(emp.dataset.empresaDe,
+        { empresa: empresa.trim(), motivo: "Empresa de seguridad registrada" })).mensaje);
+      await cargarSeguridad();
+    } catch (err) { avisar(err.message, true); }
+    return;
+  }
+  const b = e.target.closest("[data-guardia]");
+  if (!b) return;
+  const activo = b.dataset.activo === "1";
+  const motivo = prompt(activo
+    ? `Motivo de la baja de ${b.dataset.nombre} (ya no podrá entrar):`
+    : `Motivo para habilitar otra vez a ${b.dataset.nombre}:`);
+  if (!motivo) return;
+  try { avisar((await api.cambiarGuardia(b.dataset.guardia, { activo: !activo, motivo })).mensaje); await cargarSeguridad(); }
+  catch (err) { avisar(err.message, true); }
+});
+$("sg-audit").addEventListener("submit", (e) => {
+  e.preventDefault();
+  cargarAuditoriaGarita().catch((x) => avisar(x.message, true));
+});
+$("sg-audit").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-bajar]");
+  if (!b) return;
+  try { await api.bajarAuditoriaGarita(b.dataset.bajar, filtroAuditoria()); }
+  catch (err) { avisar(err.message, true); }
+});
+
 /* ---------------------------------------------------- salud del sistema */
 const SALUD = {
   ok: ["✓", "text-emerald-600", "bg-emerald-50 text-emerald-900", "Todo en orden"],

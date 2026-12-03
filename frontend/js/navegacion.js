@@ -5,7 +5,9 @@
 import { api, sesion, esc } from "./api.js";
 
 const MODULOS = [
-  { id: "panel",    texto: "Mi panel",     href: "dashboard.html",   roles: "*" },
+  // El personal de seguridad (empresa contratada) no tiene panel: no pide
+  // permisos ni vacaciones aquí. Solo garita y personal temporal.
+  { id: "panel",    texto: "Mi panel",     href: "dashboard.html",   roles: ["empleado", "jefe", "rrhh", "admin"] },
   // Lo operativo va arriba: son un enlace cada uno, se usan a diario y al
   // final de la lista quedaban por debajo del corte de la barra.
   { id: "garita", texto: "Garita", href: "garita.html", roles: ["guardia", "rrhh", "admin"] },
@@ -164,10 +166,20 @@ function exigirFichaInicial() {
   return false;
 }
 
+/* Lo único que abre el personal de seguridad. El servidor le niega lo demás
+   de todas formas; esto evita que llegue a una pantalla que no le sirve. */
+export const PANTALLAS_GARITA = ["garita.html", "temporal.html"];
+export const esGuardia = () => sesion.perfil?.rol === "guardia";
+
 export function montarNavegacion(contenedor, { activo = "panel", contadores = {} } = {}) {
   const perfil = sesion.perfil;
   if (!perfil) return;
-  if (exigirFichaInicial()) return;
+  const guardia = perfil.rol === "guardia";
+  if (guardia && !PANTALLAS_GARITA.some((p) => location.pathname.endsWith("/" + p))) {
+    location.replace("garita.html");
+    return;
+  }
+  if (!guardia && exigirFichaInicial()) return;
 
   const cfg = window.RRHH_CONFIG || {};
   const modulos = MODULOS.filter((m) => visible(m, perfil.rol));
@@ -378,6 +390,15 @@ export function montarNavegacion(contenedor, { activo = "panel", contadores = {}
       });
     }));
 
+  if (guardia) {
+    // Sin ficha y sin chat: no son parte de lo suyo (el buscador ya no se le muestra).
+    contenedor.querySelectorAll('a[href="mi-ficha.html"]').forEach((a) => {
+      if ("avatar" in a.dataset) { a.removeAttribute("href"); a.removeAttribute("title"); } else a.remove();
+    });
+    contenedor.querySelectorAll('a[href="dashboard.html"]').forEach((a) => { a.href = "garita.html"; });
+    montarNotificaciones(contenedor);
+    return;
+  }
   montarBuscadorDePersonas(contenedor);
   montarNotificaciones(contenedor);
   ponerFoto(contenedor);

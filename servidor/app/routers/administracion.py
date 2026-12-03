@@ -228,8 +228,11 @@ async def crear_usuario(datos: NuevoUsuario, request: Request, usuario: RRHH) ->
                  "cargo": datos.cargo, "depto": datos.departamento, "jefe": datos.jefe_id,
                  "ingreso": datos.fecha_ingreso, "region": datos.region},
             )
-            # El saldo se cuadra con lo que RRHH ya tiene registrado en planilla
-            if datos.saldo_inicial is not None:
+            # El saldo se cuadra con lo que RRHH ya tiene registrado en planilla.
+            # El personal de seguridad (otra empresa) no tiene vacaciones aquí.
+            if datos.rol == "guardia":
+                pass
+            elif datos.saldo_inicial is not None:
                 await periodos.cargar_saldo_inicial(nuevo, datos.saldo_inicial, 0)
             else:
                 await periodos.generar_periodos_vacaciones(nuevo)
@@ -1027,7 +1030,7 @@ async def colaboradores(usuario: Annotated[dict, Depends(exigir_rol("jefe", "rrh
                (select count(*) from requests r
                  where r.user_id = u.id and r.estado in ('pendiente_jefe','pendiente_rrhh')) as en_tramite
         from users u
-        where {filtro} and u.activo
+        where {filtro} and u.activo and u.rol <> 'guardia'
         order by u.nombre
         """,
         parametros,
@@ -1107,24 +1110,28 @@ async def depuracion(_: Annotated[dict, Depends(exigir_rol("rrhh", "admin"))]) -
     cuentas = await obtener_todos("""
         select cedula, nombre, email, rol, cargo, departamento,
                a_cargo, solicitudes, historicas, que_hacer, user_id
-          from v_cuentas_de_prueba""")
+          from v_cuentas_de_prueba c
+         where not exists (select 1 from users g where g.id = c.user_id and g.rol = 'guardia')""")
 
     fichas = await obtener_todos("""
         select cedula, nombre, departamento, cargo, rol, lo_principal, huecos,
                sin_correo, sin_cargo, sin_departamento, sin_nacimiento,
                sin_telefono, sin_jefe, user_id
-          from v_fichas_incompletas limit 400""")
+          from v_fichas_incompletas f
+         where not exists (select 1 from users g where g.id = f.user_id and g.rol = 'guardia')
+         limit 400""")
 
     jerarquia = await obtener_todos("""
         select cedula, nombre, rol, cargo, departamento, jefe_nombre,
                jefe_activo, a_cargo, problema, user_id
-          from v_jerarquia where problema is not null
+          from v_jerarquia where problema is not null and rol <> 'guardia'
           order by problema, nombre""")
 
     sin_entrada = await obtener_todos("""
         select cedula, nombre, departamento, motivo, que_hacer
-          from v_sin_entrada
-         where sin_fecha_nacimiento or sin_fecha_ingreso""")
+          from v_sin_entrada s
+         where (sin_fecha_nacimiento or sin_fecha_ingreso)
+           and not exists (select 1 from users g where g.cedula = s.cedula and g.rol = 'guardia')""")
 
     historicas = await obtener_todos("""
         select u.cedula, u.nombre, u.fecha_ingreso, h.id, h.fecha_inicio,
