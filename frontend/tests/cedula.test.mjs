@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   cedulaValida, digitoMRZ, encontrarMRZ, leerMRZ, leerAnverso, leerQR,
-  interpretarTexto, nombreCompleto,
+  interpretarTexto, nombreCompleto, cedulaDeLectura,
 } from "../js/cedula.js";
 
 /* Una cédula inventada que pasa el módulo 10. */
@@ -133,4 +133,13 @@ test("el relleno «<<<» de la segunda línea mal contado por el OCR se rehace",
   // Con doce también.
   const largo = b.slice(0, 18) + "<".repeat(12) + b.slice(-1);
   assert.equal(leerMRZ(encontrarMRZ(`${a}\n${largo}\n${c}`)).verificada, true);
+});
+
+test("lo que deja un lector externo en el campo de cédula se convierte en la cédula", () => {
+  assert.equal(cedulaDeLectura(CEDULA), CEDULA);
+  assert.equal(cedulaDeLectura(` ${CEDULA}\n`), CEDULA);
+  // El QR del reverso: un enlace del Registro Civil con el número dentro.
+  assert.equal(cedulaDeLectura(`https://servicios.registrocivil.gob.ec/verificar?cedula=${CEDULA}&x=1`), CEDULA);
+  assert.equal(cedulaDeLectura("hola mundo"), null);
+  assert.equal(cedulaDeLectura("1234567890"), null);   // no pasa el módulo 10
 });

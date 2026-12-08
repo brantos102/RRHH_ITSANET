@@ -44,6 +44,10 @@ function crearDialogo() {
         «&lt;&lt;&lt;» queden dentro del recuadro. Se lee sola en cuanto están nítidas: no hace
         falta pulsar nada. Si no tiene esas líneas, use «Leer ahora» con el anverso.
       </p>
+      <p class="rounded-lg bg-sky-50 px-3 py-2 text-xs text-sky-900">
+        ¿La cámara no enfoca? Use <b>«Tomar foto»</b>: abre la cámara completa de la tableta, que
+        enfoca mejor. La cédula sobre la mesa, con buena luz y a un palmo de distancia.
+      </p>
       <div data-esc-camara class="relative hidden overflow-hidden rounded-xl bg-black">
         <video data-esc-video playsinline muted class="aspect-[4/3] w-full object-cover"></video>
         <div class="pointer-events-none absolute inset-x-4 bottom-4 h-1/3 rounded-lg border-2
@@ -61,7 +65,7 @@ function crearDialogo() {
                        hover:bg-slate-800">Leer ahora</button>
         <label class="flex-1 cursor-pointer rounded-xl bg-slate-100 px-4 py-2.5 text-center text-sm
                       font-medium hover:bg-slate-200">
-          Tomar o elegir foto
+          📷 Tomar foto (más nítida)
           <input type="file" accept="image/*" capture="environment" data-esc-archivo class="hidden">
         </label>
       </div>
@@ -152,20 +156,21 @@ const MRZ_LETRAS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<";
 
 async function reconocer(lienzo) {
   const w = await prepararOCR();
-  await w.setParameters({ tessedit_char_whitelist: "", tessedit_pageseg_mode: "3" });
-  const general = (await w.recognize(lienzo)).data.text;
-  let datos = interpretarTexto(general);
-  if (datos?.verificada) return datos;
-
-  // Segunda pasada, solo el tercio de abajo y solo los caracteres de una MRZ:
-  // ahí el OCR se equivoca mucho menos.
-  await w.setParameters({ tessedit_char_whitelist: MRZ_LETRAS });
+  // Primero solo la franja de abajo y solo las letras de una MRZ: es lo más
+  // rápido (en una tableta modesta, segundos y no medio minuto) y lo más
+  // fiable. El texto completo de la cédula solo si con eso no basta.
+  await w.setParameters({ tessedit_char_whitelist: MRZ_LETRAS, tessedit_pageseg_mode: "6" });
   const alto = Math.round(lienzo.height * 0.45);
   const abajo = (await w.recognize(lienzo, {
     rectangle: { left: 0, top: lienzo.height - alto, width: lienzo.width, height: alto },
   })).data.text;
-  await w.setParameters({ tessedit_char_whitelist: "" });
   const desdeMRZ = interpretarTexto(abajo);
+  await w.setParameters({ tessedit_char_whitelist: "", tessedit_pageseg_mode: "3" });
+  if (desdeMRZ?.verificada) return desdeMRZ;
+
+  const general = (await w.recognize(lienzo)).data.text;
+  let datos = interpretarTexto(general);
+  if (datos?.verificada) return datos;
   if (desdeMRZ && (desdeMRZ.verificada || !datos || desdeMRZ.cedula && !datos.cedula)) {
     // Lo del anverso que la MRZ no trajo se conserva.
     for (const c of ["cedula", "apellidos", "nombres"]) {
@@ -268,8 +273,24 @@ export function escanearCedula() {
       ${fila("Apellidos y nombres", nombre)}
       ${fila("Nacionalidad", r.nacionalidad)}
       ${r.fuente === "anverso" ? `<p class="mt-2 text-xs text-amber-900">
-        Leído del anverso. Si puede, lea el reverso: es más fiable.</p>` : ""}`;
+        Leído del anverso. Si puede, lea el reverso: es más fiable.</p>` : ""}
+      ${r.fuente === "qr" ? `<p class="mt-2 text-xs text-amber-900">
+        El QR de la cédula trae solo el número. Puede usarlo ya y escribir los nombres al registrar,
+        o esperar a que se lean las tres líneas de abajo.</p>` : ""}`;
     caja.classList.remove("hidden");
+  };
+
+  /* El QR del reverso se lee rápido aun con una cámara básica y trae la
+     cédula: queda lista para usar de inmediato. La lectura de las tres
+     líneas sigue y, si lo logra, completa los nombres. */
+  const alLeerQR = (texto) => {
+    estado.qr = leerQR(texto);
+    pintarQR();
+    if (estado.qr.cedula && !estado.datos?.verificada && !estado.datos?.cedula) {
+      estado.datos = { fuente: "qr", cedula: estado.qr.cedula, verificada: false };
+      navigator.vibrate?.(60);
+      pintarResultado();
+    }
   };
 
   const detenerCamara = () => {
@@ -296,9 +317,9 @@ export function escanearCedula() {
       lienzo = prepararImagen(origen, ancho, alto);
       if (!estado.qr) {
         const lector = estado.lectorQR || await crearLectorQR().catch(() => null);
-        const texto = await lector?.lee(lienzo, lienzo.width, lienzo.height, { recorte: 1 }).catch(() => null);
+        const texto = await lector?.leeAFondo(origen, ancho, alto).catch(() => null);
         if (!estado.lectorQR) lector?.liberar();
-        if (texto) { estado.qr = leerQR(texto); pintarQR(); }
+        if (texto) alLeerQR(texto);
       }
       const datos = await reconocer(lienzo);
       if (datos && !datos.cedula && estado.qr?.cedula) datos.cedula = estado.qr.cedula;
@@ -369,12 +390,17 @@ export function escanearCedula() {
     q("[data-esc-cambiar]").classList.toggle("hidden", estado.camara.camaras.length < 2);
     estado.lectorQR = await crearLectorQR().catch(() => null);
     if (estado.lectorQR) {
+      // El QR se busca aparte de la lectura de las líneas (que tarda): antes
+      // esperaba a que esa terminara y casi nunca llegaba su turno. Y en todo
+      // el cuadro, no solo al centro: en la cédula el QR va en una esquina.
+      let buscandoQR = false;
       estado.sondeo = setInterval(async () => {
-        if (estado.qr || estado.ocupado || !estado.lectorQR) return;
-        const texto = await estado.lectorQR.lee(video, video.videoWidth, video.videoHeight, { recorte: 0.9 })
-          .catch(() => null);
-        if (texto) { estado.qr = leerQR(texto); pintarQR(); }
-      }, 700);
+        if (estado.qr || buscandoQR || !estado.lectorQR || video.readyState < 2) return;
+        buscandoQR = true;
+        const texto = await estado.lectorQR.lee(video, video.videoWidth, video.videoHeight).catch(() => null);
+        buscandoQR = false;
+        if (texto && !estado.qr) alLeerQR(texto);
+      }, 250);
     }
     estado.auto = true;
     prepararOCR().then(() => lecturaAutomatica()).catch((err) =>

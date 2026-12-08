@@ -238,6 +238,16 @@ export function leerQR(texto) {
   };
 }
 
+/* Lo que deja un lector externo (o alguien que pega) en un campo de cédula:
+   la cédula sola, o el contenido entero del QR del reverso (un enlace del
+   Registro Civil con el número dentro). Devuelve la cédula válida o null. */
+export function cedulaDeLectura(texto) {
+  const valor = String(texto || "").trim();
+  const solo = valor.replace(/\D/g, "");
+  if (solo.length === 10 && cedulaValida(solo)) return solo;
+  return leerQR(valor).cedula || null;
+}
+
 /* ------------------------------------------------------------ junto */
 
 /* Une lo leído del texto del OCR: la MRZ manda; el anverso completa lo que

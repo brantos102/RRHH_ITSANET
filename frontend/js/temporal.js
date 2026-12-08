@@ -11,6 +11,8 @@
 import { api, sesion, esc, fechaHora } from "./api.js";
 import { montarNavegacion } from "./navegacion.js";
 import { escanearCedula } from "./escaner-cedula.js";
+import { escucharLector } from "./lector-teclado.js";
+import { cedulaDeLectura } from "./cedula.js";
 
 const $ = (id) => document.getElementById(id);
 if (!sesion.vigente) location.replace("index.html");
@@ -243,6 +245,13 @@ $("t-escanear").addEventListener("click", async () => {
 });
 
 // Si alguien corrige a mano lo leído, el registro ya no es «leído del documento».
+// Un lector externo con el foco en el campo deja el contenido del QR: el número.
+$("t-cedula").addEventListener("input", (e) => {
+  if (/[^\d\s]/.test(e.target.value) && e.target.value.length > 12) {
+    e.target.value = cedulaDeLectura(e.target.value) || "";
+  }
+});
+
 ["t-cedula", "t-nombre"].forEach((id) => $(id).addEventListener("input", () => {
   if (!estado.escaneo) return;
   estado.escaneo = null;
@@ -254,6 +263,22 @@ $("t-escanear").addEventListener("click", async () => {
 $("btn-escanear-temporal").addEventListener("click", async () => {
   const datos = await escanearCedula();
   if (!datos) return;
+  await atenderCedula(datos);
+});
+
+/* Lo mismo con un lector externo: se pasa el QR del reverso de la cédula por
+   el lector y listo. El QR trae el número (no los nombres): si la persona ya
+   está registrada aparece para marcar su jornada; si es nueva, se abre el
+   alta con la cédula puesta y solo hay que escribir el nombre una vez. */
+escucharLector(async (texto) => {
+  if (document.querySelector("dialog[open]")) return;
+  const cedula = cedulaDeLectura(texto);
+  if (!cedula) return avisar("Lo leído no trae una cédula válida. Pase el QR del reverso de la cédula.", true);
+  await atenderCedula({ cedula, fuente: "qr", verificada: false });
+  if ($("modal-temporal").open && !$("t-nombre").value) $("t-nombre").focus();
+});
+
+async function atenderCedula(datos) {
   await cargar();
   const ya = estado.gente.find((p) => p.cedula === datos.cedula);
   if (ya) {
@@ -263,7 +288,7 @@ $("btn-escanear-temporal").addEventListener("click", async () => {
   } else {
     abrirAlta(datos);
   }
-});
+}
 
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-cerrar]")) e.target.closest("dialog")?.close();

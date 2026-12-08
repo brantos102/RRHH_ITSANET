@@ -8,6 +8,8 @@ import { escanearCedula } from "./escaner-cedula.js";
 import { montarNavegacion } from "./navegacion.js";
 import { abrirCamara, crearLectorQR, fotograma, leerEnBucle } from "./camara.js";
 import { montarBuscador } from "./buscador.js";
+import { escucharLector } from "./lector-teclado.js";
+import { cedulaDeLectura } from "./cedula.js";
 
 const $ = (id) => document.getElementById(id);
 if (!sesion.vigente) location.replace("index.html");
@@ -152,6 +154,22 @@ $("entrada-qr").addEventListener("input", (e) => {
 // El foco siempre vuelve al escáner: el guardia no debe tener que buscarlo
 document.addEventListener("click", (e) => {
   if (!e.target.closest("input, select, textarea, button, a, dialog")) enfocar();
+});
+
+/* ------------------------------------------- lector externo (USB/Bluetooth)
+   Con la pantalla sin ningún campo elegido, lo que «teclea» el lector se
+   recoge igual y se valida: el guardia solo acerca el teléfono al lector. */
+escucharLector(async (texto) => {
+  const valor = texto.trim();
+  const ocho = valor.replace(/[\s-]/g, "");
+  if (!/^[0-9a-f-]{36}$/i.test(valor) && !/^\d{8}$/.test(ocho)) {
+    return avisar("Lo leído no es un código de salida. Escanee el QR del permiso.", true);
+  }
+  if ($("veredicto").open) $("veredicto").close();
+  if (document.querySelector("dialog[open]")) return;   // hay otra ventana abierta
+  const r = await api.validarQR(valor).catch((err) => ({ autorizado: false, motivo: err.message }));
+  r.leido = valor;
+  mostrarVeredicto(r);
 });
 
 /* --------------------------------------------------------------- cámara */
@@ -528,6 +546,10 @@ $("v-escanear").addEventListener("click", async () => {
 });
 
 $("v-cedula").addEventListener("input", (e) => {
+  // Un lector externo deja aquí el contenido del QR de la cédula: se saca el número.
+  if (/[^\d\s]/.test(e.target.value) && e.target.value.length > 12) {
+    e.target.value = cedulaDeLectura(e.target.value) || "";
+  }
   e.target.value = e.target.value.replace(/\D/g, "").slice(0, 10);
   const error = $("v-error-cedula");
   if (e.target.value.length === 10 && !validarCedula(e.target.value)) {
