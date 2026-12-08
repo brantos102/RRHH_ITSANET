@@ -100,7 +100,7 @@ let preparando = null;   // una sola carga aunque se pida dos veces a la vez
 
 async function prepararOCR() {
   if (ocr) return ocr;
-  preparando ??= (async () => {
+  if (!preparando) preparando = (async () => {
     await cargarScript(`${BASE}/tesseract.min.js`);
     // Todo desde el propio servidor: sin CDN, sin internet.
     ocr = await window.Tesseract.createWorker("eng", 1, {

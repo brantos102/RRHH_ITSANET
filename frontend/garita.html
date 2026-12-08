@@ -51,6 +51,12 @@
               class="rounded-xl bg-slate-800 px-5 py-4 font-medium ring-1 ring-slate-700 hover:bg-slate-700">
         📷 Cámara
       </button>
+      <!-- Plan B: la aplicación de cámara de la tableta enfoca mejor que el
+           video en vivo y funciona aunque la cámara en vivo no abra. -->
+      <label class="cursor-pointer rounded-xl bg-slate-800 px-5 py-4 font-medium ring-1 ring-slate-700 hover:bg-slate-700">
+        🖼️ Foto del código
+        <input id="foto-qr" type="file" accept="image/*" capture="environment" class="hidden">
+      </label>
     </form>
 
     <div id="caja-camara" class="mt-4 hidden">
@@ -61,8 +67,12 @@
           <div id="marco-qr" class="aspect-square w-[62%] rounded-2xl border-4 border-cyan-300/80 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]"></div>
         </div>
         <p id="estado-camara" class="absolute inset-x-0 bottom-0 bg-black/60 px-3 py-2 text-center text-sm text-white">
-          Apunte el código al recuadro. Se valida solo.</p>
+          Apunte el código al recuadro. Se valida solo, o pulse «Escanear ahora».</p>
       </div>
+      <button type="button" id="btn-escanear-ahora"
+              class="mx-auto mt-3 block w-full max-w-xl rounded-xl bg-cyan-500 px-6 py-4 text-lg font-bold text-slate-900 hover:bg-cyan-400">
+        📸 Escanear ahora</button>
+      <p id="diagnostico-camara" class="mx-auto mt-1 max-w-xl text-center text-[11px] text-slate-500"></p>
       <div class="mx-auto mt-3 flex max-w-xl flex-wrap gap-2">
         <button type="button" id="btn-linterna" class="hidden flex-1 rounded-xl bg-slate-800 px-4 py-3 font-medium ring-1 ring-slate-700">🔦 Linterna</button>
         <button type="button" id="btn-cambiar-camara" class="hidden flex-1 rounded-xl bg-slate-800 px-4 py-3 font-medium ring-1 ring-slate-700">🔄 Cambiar cámara</button>

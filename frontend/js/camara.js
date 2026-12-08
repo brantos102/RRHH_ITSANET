@@ -113,7 +113,7 @@ export async function abrirCamara(video, { alta = false } = {}) {
 
 function cargarJsQR() {
   if (window.jsQR) return Promise.resolve(window.jsQR);
-  cargaJsQR ??= new Promise((ok, mal) => {
+  if (!cargaJsQR) cargaJsQR = new Promise((ok, mal) => {
     const s = document.createElement("script");
     s.src = "vendor/jsqr/jsQR.js";
     s.onload = () => (window.jsQR ? ok(window.jsQR) : mal(new Error("No se pudo cargar el lector de QR.")));
@@ -141,52 +141,93 @@ export async function crearLectorQR() {
   const jsQR = nativo ? null : await cargarJsQR();
   let vuelta = 0;
 
-  async function lee(origen, ancho, alto, { recorte = 0.75 } = {}) {
-    if (!ancho || !alto) return null;
-    // El centro del cuadro, donde se apunta: menos píxeles, lectura más rápida.
-    const lado = Math.round(Math.min(ancho, alto) * recorte);
-    const x = Math.round((ancho - lado) / 2), y = Math.round((alto - lado) / 2);
-    const destino = Math.min(lado, nativo ? 900 : 640);
-    lienzo.width = lienzo.height = destino;
-    ctx.drawImage(origen, x, y, lado, lado, 0, 0, destino, destino);
+  /* Una lectura: un recorte centrado (recorte = fracción del lado menor; 1 =
+     el cuadro entero en su proporción) llevado a «maximo» píxeles. */
+  async function intento(origen, ancho, alto, recorte, maximo, invertir) {
+    let sx, sy, sw, sh;
+    if (recorte >= 1) { sx = 0; sy = 0; sw = ancho; sh = alto; }
+    else {
+      sw = sh = Math.round(Math.min(ancho, alto) * recorte);
+      sx = Math.round((ancho - sw) / 2); sy = Math.round((alto - sh) / 2);
+    }
+    const escala = Math.min(1, maximo / Math.max(sw, sh));
+    lienzo.width = Math.max(1, Math.round(sw * escala));
+    lienzo.height = Math.max(1, Math.round(sh * escala));
+    ctx.drawImage(origen, sx, sy, sw, sh, 0, 0, lienzo.width, lienzo.height);
     if (nativo) {
       const r = await nativo.detect(lienzo).catch(() => []);
-      if (r.length) return r[0].rawValue;
-      // De vez en cuando, el cuadro entero: por si el código quedó en un borde.
-      if (++vuelta % 4 === 0) {
-        const t = await nativo.detect(origen).catch(() => []);
-        if (t.length) return t[0].rawValue;
-      }
-      return null;
+      return r.length ? r[0].rawValue : null;
     }
-    const img = ctx.getImageData(0, 0, destino, destino);
-    // Normal la mayoría de las veces; invertido de vez en cuando (pantallas
-    // en modo oscuro muestran el QR en blanco sobre negro).
-    const r = jsQR(img.data, destino, destino,
-                   { inversionAttempts: ++vuelta % 3 === 0 ? "attemptBoth" : "dontInvert" });
+    const img = ctx.getImageData(0, 0, lienzo.width, lienzo.height);
+    const r = jsQR(img.data, lienzo.width, lienzo.height,
+                   { inversionAttempts: invertir ? "attemptBoth" : "dontInvert" });
     return r?.data || null;
   }
-  return { lee, nativo: !!nativo, liberar: () => { lienzo.width = lienzo.height = 0; } };
+
+  // En vivo se alterna el tamaño del recorte en cada vuelta: el centro (lo
+  // normal), el cuadro entero (teléfono lejos o corrido) y un acercamiento
+  // (teléfono lejos y código pequeño).
+  const VUELTAS = [[0.75, 900], [1, 1000], [0.5, 800]];
+
+  async function lee(origen, ancho, alto, { recorte = null } = {}) {
+    if (!ancho || !alto) return null;
+    vuelta += 1;
+    const [r, maximo] = recorte ? [recorte, 900] : VUELTAS[vuelta % VUELTAS.length];
+    // Invertido de vez en cuando: pantallas en modo oscuro (blanco sobre negro).
+    return intento(origen, ancho, alto, r, maximo, vuelta % 4 === 0);
+  }
+
+  /** A fondo, para «Escanear ahora» y la foto: varios recortes y tamaños, normal
+      e invertido. Más lento (medio segundo o un segundo) pero mucho más seguro. */
+  async function leeAFondo(origen, ancho, alto) {
+    if (!ancho || !alto) return null;
+    for (const [r, maximo] of [[1, 1600], [0.75, 1200], [0.5, 1000], [0.35, 900], [1, 900]]) {
+      const texto = await intento(origen, ancho, alto, r, maximo, true);
+      if (texto) return texto;
+    }
+    return null;
+  }
+
+  return { lee, leeAFondo, nativo: !!nativo, liberar: () => { lienzo.width = lienzo.height = 0; } };
 }
 
 /** Lee QR del <video> en bucle, sin solaparse, hasta detener(). alLeer(texto)
     puede devolver una promesa: mientras se resuelve, no se lee. */
 export function leerEnBucle(video, lector, alLeer, { cada = 120 } = {}) {
-  let activo = true, ocupado = false, ultimo = 0, temporizador = null;
+  let activo = true, pausado = false, ocupado = false, ultimo = 0, temporizador = null;
+  const control = { lecturas: 0 };
   const paso = async () => {
     if (!activo) return;
     const ahora = performance.now();
-    if (!ocupado && ahora - ultimo >= cada && video.readyState >= 2) {
+    if (!pausado && !ocupado && ahora - ultimo >= cada && video.readyState >= 2) {
       ocupado = true;
       ultimo = ahora;
       try {
+        control.lecturas += 1;
         const texto = await lector.lee(video, video.videoWidth, video.videoHeight);
-        if (texto && activo) await alLeer(texto);
+        if (texto && activo && !pausado) await alLeer(texto);
       } catch { /* un fotograma ilegible no corta la lectura */ }
       ocupado = false;
     }
     temporizador = requestAnimationFrame(paso);
   };
   temporizador = requestAnimationFrame(paso);
-  return { detener: () => { activo = false; cancelAnimationFrame(temporizador); } };
+  /* Para «Escanear ahora»: espera a que termine la lectura en curso y no
+     deja empezar otra mientras dure la orden. */
+  control.pausar = async () => {
+    pausado = true;
+    while (ocupado) await new Promise((r) => setTimeout(r, 20));
+  };
+  control.seguir = () => { pausado = false; };
+  control.detener = () => { activo = false; cancelAnimationFrame(temporizador); };
+  return control;
+}
+
+/** Un fotograma del video a resolución completa, para leerlo con calma. */
+export function fotograma(video) {
+  const c = document.createElement("canvas");
+  c.width = video.videoWidth;
+  c.height = video.videoHeight;
+  c.getContext("2d").drawImage(video, 0, 0);
+  return c;
 }

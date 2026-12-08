@@ -6,7 +6,7 @@
 import { api, sesion, esc, fechaHora, validarCedula } from "./api.js";
 import { escanearCedula } from "./escaner-cedula.js";
 import { montarNavegacion } from "./navegacion.js";
-import { abrirCamara, crearLectorQR, leerEnBucle } from "./camara.js";
+import { abrirCamara, crearLectorQR, fotograma, leerEnBucle } from "./camara.js";
 import { montarBuscador } from "./buscador.js";
 
 const $ = (id) => document.getElementById(id);
@@ -79,6 +79,9 @@ function mostrarVeredicto(r) {
     } else if (r.retorno.exceso_dias) {
       filas.push(["Se pasó", `${r.retorno.exceso_dias} día(s)`]);
     }
+  } else if (!ok && r.leido) {
+    // Para saber si el problema es la lectura o la autorización.
+    filas.push(["Código leído", r.leido]);
   } else if (ok) {
     // Quién autorizó: es lo que el guardia debe poder mostrar si alguien
     // pregunta por qué dejó salir a esta persona.
@@ -158,21 +161,91 @@ let ultimoCodigo = "", ultimoMomento = 0;
 
 const estadoCamara = (texto) => { $("estado-camara").textContent = texto; };
 
-async function alLeerQR(codigo) {
+async function alLeerQR(codigo, { aOrden = false } = {}) {
   const ahora = Date.now();
-  if (codigo === ultimoCodigo && ahora - ultimoMomento < 8000) return;
+  // Leído solo, el mismo código no se repite enseguida; pedido con el botón, sí.
+  if (!aOrden && codigo === ultimoCodigo && ahora - ultimoMomento < 8000) return;
   ultimoCodigo = codigo;
   ultimoMomento = ahora;
   navigator.vibrate?.(80);
   estadoCamara("Código leído. Validando…");
   const r = await api.validarQR(codigo).catch((err) => ({ autorizado: false, motivo: err.message }));
+  r.leido = codigo.length > 40 ? `${codigo.slice(0, 40)}…` : codigo;
   // Mientras el resultado está en pantalla no se lee nada más.
   await new Promise((seguir) => {
     alCerrarVeredicto = () => { ultimoMomento = Date.now(); seguir(); };
     mostrarVeredicto(r);
   });
-  estadoCamara("Apunte el código al recuadro. Se valida solo.");
+  estadoCamara("Apunte el código al recuadro. Se valida solo, o pulse «Escanear ahora».");
 }
+
+/* Lo que se ve debajo de la cámara: si algo no lee, dice por qué (lector,
+   resolución, cuántas lecturas por segundo). Sirve para reportarlo a TI. */
+let diagnostico = null;
+function mostrarDiagnostico() {
+  clearInterval(diagnostico);
+  let antes = 0;
+  diagnostico = setInterval(() => {
+    if (!camara || !bucle) return;
+    const v = $("video");
+    const porSegundo = Math.round((bucle.lecturas - antes) / 2);
+    antes = bucle.lecturas;
+    $("diagnostico-camara").textContent =
+      `Cámara ${v.videoWidth}×${v.videoHeight} · lector ${lector?.nativo ? "del navegador" : "de respaldo (jsQR)"} · `
+      + `${porSegundo} lecturas/s${camara.tieneLinterna ? " · con linterna" : ""}`;
+  }, 2000);
+}
+
+/* «Escanear ahora»: el cuadro de este instante, a resolución completa y
+   leído a fondo (varios recortes, normal e invertido). */
+async function escanearAhora() {
+  if (!camara || !lector) return;
+  const boton = $("btn-escanear-ahora");
+  boton.disabled = true;
+  boton.textContent = "Leyendo…";
+  await bucle?.pausar();
+  try {
+    const cuadro = fotograma($("video"));
+    const texto = await lector.leeAFondo(cuadro, cuadro.width, cuadro.height);
+    cuadro.width = cuadro.height = 0;
+    if (texto) await alLeerQR(texto, { aOrden: true });
+    else {
+      navigator.vibrate?.([60, 60, 60]);
+      estadoCamara("No se encontró el código. Acerque el teléfono (15 a 25 cm), suba el brillo de su pantalla, "
+        + "evite reflejos y vuelva a pulsar.");
+    }
+  } catch (err) {
+    estadoCamara(err.message || "No se pudo leer.");
+  } finally {
+    bucle?.seguir();
+    boton.disabled = false;
+    boton.textContent = "📸 Escanear ahora";
+  }
+}
+
+/* «Foto del código»: la aplicación de cámara de la tableta, que enfoca mejor.
+   La foto se lee aquí y no se guarda ni se envía. */
+$("foto-qr").addEventListener("change", async (e) => {
+  const archivo = e.target.files?.[0];
+  e.target.value = "";
+  if (!archivo) return;
+  let mapa;
+  try {
+    avisar("Leyendo la foto…");
+    mapa = await createImageBitmap(archivo);
+    const lectorFoto = lector || await crearLectorQR();
+    const texto = await lectorFoto.leeAFondo(mapa, mapa.width, mapa.height);
+    if (!lector) lectorFoto.liberar();
+    if (!texto) return avisar("No se encontró un código QR en la foto. Tómela más cerca, sin reflejos.", true);
+    const r = await api.validarQR(texto).catch((err) => ({ autorizado: false, motivo: err.message }));
+    r.leido = texto.length > 40 ? `${texto.slice(0, 40)}…` : texto;
+    mostrarVeredicto(r);
+  } catch (err) {
+    avisar(err.message || "No se pudo leer la foto.", true);
+  } finally {
+    mapa?.close?.();
+  }
+});
 
 async function abrirCamaraGarita() {
   $("caja-camara").classList.remove("hidden");
@@ -188,11 +261,13 @@ async function abrirCamaraGarita() {
   }
   $("btn-linterna").classList.toggle("hidden", !camara.tieneLinterna);
   $("btn-cambiar-camara").classList.toggle("hidden", camara.camaras.length < 2);
-  estadoCamara("Apunte el código al recuadro. Se valida solo.");
-  bucle = leerEnBucle($("video"), lector, alLeerQR);
+  estadoCamara("Apunte el código al recuadro. Se valida solo, o pulse «Escanear ahora».");
+  bucle = leerEnBucle($("video"), lector, (t) => alLeerQR(t));
+  mostrarDiagnostico();
 }
 
 function detenerCamara() {
+  clearInterval(diagnostico);
   bucle?.detener();
   bucle = null;
   camara?.detener();
@@ -206,6 +281,7 @@ function detenerCamara() {
 
 $("btn-camara").addEventListener("click", () => (camara ? detenerCamara() : abrirCamaraGarita()));
 $("btn-cerrar-camara").addEventListener("click", detenerCamara);
+$("btn-escanear-ahora").addEventListener("click", escanearAhora);
 $("btn-linterna").addEventListener("click", async () => {
   const encendida = await camara?.alternarLinterna();
   $("btn-linterna").textContent = encendida ? "🔦 Apagar linterna" : "🔦 Linterna";
