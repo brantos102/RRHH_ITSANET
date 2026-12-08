@@ -107,6 +107,9 @@ function mostrarVeredicto(r) {
    tapa la cámara. El foco automático es solo para equipos con lector de mano
    y mouse; en pantalla táctil se toca el campo cuando se quiere escribir. */
 const TACTIL = window.matchMedia?.("(pointer: coarse)").matches;
+// En la tableta, el campo abre el teclado de números: lo que se escribe a
+// mano es el código de 8 dígitos (un lector de mano escribe igual).
+if (TACTIL) $("entrada-qr").setAttribute("inputmode", "numeric");
 const enfocar = () => { if (!TACTIL && !camara) $("entrada-qr").focus(); };
 
 let alCerrarVeredicto = null;
@@ -205,14 +208,25 @@ async function escanearAhora() {
   boton.textContent = "Leyendo…";
   await bucle?.pausar();
   try {
-    const cuadro = fotograma($("video"));
-    const texto = await lector.leeAFondo(cuadro, cuadro.width, cuadro.height);
-    cuadro.width = cuadro.height = 0;
+    // Primero una foto de verdad (más resolución y mejor enfoque); si el
+    // navegador no la permite o no se lee, el cuadro del video.
+    let texto = null;
+    const foto = await camara.foto();
+    if (foto) {
+      estadoCamara("Foto tomada. Leyendo…");
+      texto = await lector.leeAFondo(foto, foto.width, foto.height);
+      foto.close?.();
+    }
+    if (!texto) {
+      const cuadro = fotograma($("video"));
+      texto = await lector.leeAFondo(cuadro, cuadro.width, cuadro.height);
+      cuadro.width = cuadro.height = 0;
+    }
     if (texto) await alLeerQR(texto, { aOrden: true });
     else {
       navigator.vibrate?.([60, 60, 60]);
       estadoCamara("No se encontró el código. Acerque el teléfono (15 a 25 cm), suba el brillo de su pantalla, "
-        + "evite reflejos y vuelva a pulsar.");
+        + "evite reflejos y vuelva a pulsar, o escriba el código de 8 dígitos que aparece bajo el QR.");
     }
   } catch (err) {
     estadoCamara(err.message || "No se pudo leer.");

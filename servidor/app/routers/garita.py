@@ -19,6 +19,7 @@ from ..cedula import es_cedula_valida, normalizar_cedula
 from ..db import ejecutar, nuevo_id, obtener_todos, obtener_uno, para_json, transaccion
 from ..deps import exigir_rol
 from ..deps import turno_de as _turno
+from ..reglas import codigo_salida
 from ..errores import traducir
 
 log = logging.getLogger("rrhh.garita")
@@ -63,6 +64,24 @@ async def validar_qr(lectura: LecturaQR, request: Request, guardia: Guardia) -> 
     que no existe puede ser un error de lectura o alguien probando suerte.
     """
     hoy = date.today()
+
+    # El código de 8 dígitos (para cuando la cámara no lee el QR) vale lo
+    # mismo que el QR: se traduce al QR de su permiso y sigue igual.
+    numerico = codigo_salida.normalizar(lectura.codigo)
+    if numerico:
+        if await codigo_salida.demasiados_intentos(guardia["id"]):
+            return {"autorizado": False, "motivo": (
+                f"Demasiados códigos equivocados seguidos. Espere {codigo_salida.VENTANA_MINUTOS} minutos "
+                "o use el QR. Si alguien está probando códigos, avise a Talento Humano.")}
+        qr_hash = await codigo_salida.qr_de(numerico)
+        if qr_hash is None:
+            await _registrar_acceso(request, guardia, autorizado=False,
+                                    observacion=codigo_salida.OBSERVACION_FALLO, cedula=None)
+            return {"autorizado": False,
+                    "motivo": "Ese código de 8 dígitos no corresponde a ningún permiso. Revise los números."}
+        await registrar(request, "garita_codigo_numerico", user_id=str(guardia["id"]),
+                        cedula=guardia["cedula"], detalle={"codigo": numerico[:2] + "••••" + numerico[-2:]})
+        lectura.codigo = qr_hash
 
     try:
         codigo = uuid.UUID(lectura.codigo)

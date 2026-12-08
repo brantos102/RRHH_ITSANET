@@ -684,7 +684,14 @@ document.addEventListener("click", async (e) => {
     if (previo.startsWith("blob:")) URL.revokeObjectURL(previo);
     $("imagen-qr").src = URL.createObjectURL(await respuesta.blob());
     $("qr-vigencia").textContent = `Válido hasta el ${fecha(boton.dataset.hasta)}`;
+    $("qr-numero").classList.add("hidden");
     abrir("modal-qr");
+    // El número de 8 dígitos, por si la cámara de garita no lee el QR.
+    api.codigoSalida(boton.dataset.qr).then((c) => {
+      if (!c?.para_mostrar) return;
+      $("qr-numero-valor").textContent = c.para_mostrar;
+      $("qr-numero").classList.remove("hidden");
+    }).catch(() => { /* sin número, el QR sigue sirviendo */ });
   } catch (err) {
     avisar(err.message, "error");
   }

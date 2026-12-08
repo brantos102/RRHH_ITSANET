@@ -335,6 +335,13 @@ async def avisar_aprobacion(empleado: dict, solicitud: dict, sede_firma: str | N
     """Al empleado, con su código QR incrustado y adjunto. En vacaciones, le
     pide además acercarse a Talento Humano a firmar para concluir."""
     imagen = qr.png(str(solicitud["qr_hash"]))
+    # El código de 8 dígitos, por si la cámara de la garita no lee el QR.
+    from .reglas import codigo_salida
+    try:
+        numero = codigo_salida.mostrar(await codigo_salida.asegurar(solicitud["id"])) if solicitud.get("id") else None
+    except Exception:  # noqa: BLE001 - sin código, el QR sigue sirviendo
+        log.exception("No se generó el código de salida")
+        numero = None
     titulo = "Su solicitud fue aprobada"
     filas = _detalle(solicitud) + [("Válido hasta", _fecha(solicitud["fecha_fin"]))]
     firmar = ""
@@ -355,12 +362,16 @@ async def avisar_aprobacion(empleado: dict, solicitud: dict, sede_firma: str | N
                <p style="margin:10px 0 0;color:#64748b;font-size:12px">
                  También puede mostrarlo desde el sistema, en «Mis solicitudes».</p>
              </div>"""
+        + (f'<p style="margin:14px 0 0;text-align:center;font-size:13px;color:#475569">Si la cámara de garita '
+           f'no lee el código, dé este número al guardia:<br><span style="display:inline-block;margin-top:6px;'
+           f'font-size:26px;font-weight:700;letter-spacing:4px;color:#06122B">{numero}</span></p>' if numero else "")
     )
     texto = (
         f"{titulo}\n\n"
         + "\n".join(f"{e}: {v}" for e, v in filas)
         + (f"\n\n{firmar}" if firmar else "")
         + "\n\nSu código QR de salida va adjunto a este correo.\n"
+        + (f"Si la cámara de garita no lo lee, dé este número al guardia: {numero}\n" if numero else "")
     )
     await correo.enviar(
         empleado["email"], titulo, texto, _marco(titulo, cuerpo),

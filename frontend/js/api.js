@@ -262,6 +262,7 @@ export const api = {
     peticion(`/aprobaciones/enlace/${token}/decidir?rol=${rol}`,
              { method: "POST", body: JSON.stringify({ accion, motivo }) }),
   qrUrl: (id) => `${API}/solicitudes/${id}/qr.png`,
+  codigoSalida: (id) => peticion(`/solicitudes/${id}/codigo-salida`),
 
   // Garita
   validarQR: (codigo) =>

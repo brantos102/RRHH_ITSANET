@@ -25,6 +25,7 @@ from ..config import get_settings
 from ..db import booleanos, ejecutar, obtener_todos, obtener_uno, transaccion
 from ..deps import exigir_rol, usuario_actual
 from ..errores import traducir
+from ..reglas import codigo_salida
 from ..reglas import papeles as reglas_papeles
 from ..reglas import personal
 from ..reglas import solicitudes as reglas_solicitudes
@@ -1041,6 +1042,22 @@ async def qr_png(solicitud_id: uuid.UUID, usuario: Annotated[dict, Depends(usuar
         media_type="image/png",
         headers={"Cache-Control": "private, max-age=300"},
     )
+
+
+@router.get("/solicitudes/{solicitud_id}/codigo-salida")
+async def codigo_de_salida(solicitud_id: uuid.UUID, usuario: Annotated[dict, Depends(usuario_actual)]) -> dict:
+    """El código de 8 dígitos equivalente al QR, para escribirlo en garita
+    cuando la cámara no lee. Lo ven el dueño y Talento Humano."""
+    solicitud = await obtener_uno("select user_id, estado, qr_hash from requests where id = %s", (solicitud_id,))
+    if solicitud is None or solicitud["qr_hash"] is None:
+        raise HTTPException(status_code=404, detail={"mensaje": "Esta solicitud no tiene código de salida."})
+    if str(solicitud["user_id"]) != str(usuario["id"]) and usuario["rol"] not in ("rrhh", "admin"):
+        raise HTTPException(status_code=403, detail={"mensaje": "No puede ver este código."})
+    if solicitud["estado"] != "aprobado":
+        raise HTTPException(status_code=409, detail={
+            "mensaje": "El código solo es válido mientras la solicitud esté aprobada."})
+    codigo = await codigo_salida.asegurar(solicitud_id)
+    return {"codigo": codigo, "para_mostrar": codigo_salida.mostrar(codigo)}
 
 
 # --------------------------------------- el jefe confirma el reemplazo de TH

@@ -321,3 +321,47 @@ async def test_la_bitacora_registra_quien_administra(cliente, codigos, equipo):
     registros = (await cliente.get("/admin/bitacora?limite=20", headers=rrhh)).json()
     assert any(r["accion"] == "feriado_registrado" and r["quien"] == "API RRHH" for r in registros)
     await ejecutar("delete from feriados where fecha = '2099-07-20'")
+
+
+# ------------------------------------------------- código numérico de salida
+async def test_el_codigo_de_8_digitos_vale_lo_mismo_que_el_qr(cliente, codigos, aprobada):
+    """Para la tableta cuya cámara no lee el QR: el guardia escribe el número."""
+    emp = await _entrar(cliente, codigos, CEDULA_PRUEBA)
+    r = await cliente.get(f"/solicitudes/{aprobada['id']}/codigo-salida", headers=emp)
+    assert r.status_code == 200, r.text
+    codigo, visible = r.json()["codigo"], r.json()["para_mostrar"]
+    assert len(codigo) == 8 and codigo.isdigit() and visible == f"{codigo[:4]} {codigo[4:]}"
+    # Siempre el mismo para el mismo permiso.
+    assert (await cliente.get(f"/solicitudes/{aprobada['id']}/codigo-salida", headers=emp)).json()["codigo"] == codigo
+
+    g = await _entrar(cliente, codigos, CEDULA_GUARDIA)
+    # Escrito como sea: con espacio o guion.
+    r = await cliente.post("/garita/validar-qr", headers=g, json={"codigo": visible.replace(" ", "-")})
+    datos = r.json()
+    assert datos["autorizado"] is True and datos["folio"] == aprobada["folio"]
+    # Y luego el retorno, igual que con el QR.
+    r = await cliente.post("/garita/validar-qr", headers=g, json={"codigo": codigo})
+    assert r.json()["movimiento"] == "retorno"
+    # El retorno apunta al guardia de prueba: se suelta para poder limpiarlo.
+    await ejecutar("UPDATE requests SET retorno_guardia = NULL WHERE id = %s", (aprobada["id"],))
+
+
+async def test_el_codigo_equivocado_se_niega_y_tiene_limite(cliente, codigos, aprobada):
+    g = await _entrar(cliente, codigos, CEDULA_GUARDIA)
+    r = await cliente.post("/garita/validar-qr", headers=g, json={"codigo": "1234 5678"})
+    assert r.json()["autorizado"] is False and "Revise los números" in r.json()["motivo"]
+    for _ in range(10):
+        await cliente.post("/garita/validar-qr", headers=g, json={"codigo": "8765 4321"})
+    # Probar números al azar queda bloqueado un rato, aunque luego acierte.
+    emp = await _entrar(cliente, codigos, CEDULA_PRUEBA)
+    bueno = (await cliente.get(f"/solicitudes/{aprobada['id']}/codigo-salida", headers=emp)).json()["codigo"]
+    g = await _entrar(cliente, codigos, CEDULA_GUARDIA)
+    r = await cliente.post("/garita/validar-qr", headers=g, json={"codigo": bueno})
+    assert r.json()["autorizado"] is False and "Demasiados" in r.json()["motivo"]
+
+
+async def test_el_codigo_solo_lo_ve_su_dueno(cliente, codigos, aprobada):
+    g = await _entrar(cliente, codigos, CEDULA_GUARDIA)
+    assert (await cliente.get(f"/solicitudes/{aprobada['id']}/codigo-salida", headers=g)).status_code == 403
+    rr = await _entrar(cliente, codigos, CEDULA_RRHH)
+    assert (await cliente.get(f"/solicitudes/{aprobada['id']}/codigo-salida", headers=rr)).status_code == 200
