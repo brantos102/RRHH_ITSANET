@@ -174,6 +174,17 @@
               class="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-50 px-4 py-2.5
                      text-sm font-medium text-sky-900 ring-1 ring-sky-200 hover:bg-sky-100">
         📷 Escanear cédula</button>
+      <!-- Quién llega: define el motivo y si hace falta a quién visita. -->
+      <fieldset>
+        <legend class="text-sm font-medium text-slate-700">¿Quién llega?</legend>
+        <div id="v-tipos" class="mt-1.5 flex flex-wrap gap-2 text-sm">
+          <button type="button" data-tipo="courier" class="rounded-full px-3 py-1.5 font-medium">📦 Courier / retiro</button>
+          <button type="button" data-tipo="cliente" class="rounded-full px-3 py-1.5 font-medium">🤝 Cliente</button>
+          <button type="button" data-tipo="proveedor" class="rounded-full px-3 py-1.5 font-medium">🚚 Proveedor</button>
+          <button type="button" data-tipo="evaluacion" class="rounded-full px-3 py-1.5 font-medium">📋 Evaluación / auditoría</button>
+          <button type="button" data-tipo="otro" class="rounded-full px-3 py-1.5 font-medium">Otro</button>
+        </div>
+      </fieldset>
       <div>
         <label for="v-cedula" class="block text-sm font-medium text-slate-700">Cédula</label>
         <input id="v-cedula" inputmode="numeric" maxlength="10" required autocomplete="off"
@@ -181,6 +192,7 @@
                class="mt-1.5 w-full rounded-xl border-0 bg-slate-50 px-3 py-2.5 font-mono text-lg
                       ring-1 ring-slate-300 focus:bg-white focus:ring-2 focus:ring-slate-900">
         <p id="v-error-cedula" class="mt-1.5 hidden text-sm text-rose-600"></p>
+        <p id="v-conocido" class="mt-1.5 hidden rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900"></p>
       </div>
       <div>
         <label for="v-nombre" class="block text-sm font-medium text-slate-700">Nombre completo</label>
@@ -188,12 +200,20 @@
                class="mt-1.5 w-full rounded-xl border-0 bg-slate-50 px-3 py-2.5 ring-1 ring-slate-300
                       focus:bg-white focus:ring-2 focus:ring-slate-900">
       </div>
+      <div>
+        <label for="v-empresa" class="block text-sm font-medium text-slate-700">Empresa</label>
+        <input id="v-empresa" maxlength="120" list="v-empresas" autocomplete="off"
+               placeholder="Tramaco, Servientrega, cliente, proveedor…"
+               class="mt-1.5 w-full rounded-xl border-0 bg-slate-50 px-3 py-2.5 ring-1 ring-slate-300
+                        focus:bg-white focus:ring-2 focus:ring-slate-900">
+        <datalist id="v-empresas"></datalist>
+      </div>
       <div class="grid grid-cols-2 gap-3">
         <div>
-          <label for="v-empresa" class="block text-sm font-medium text-slate-700">Empresa</label>
-          <input id="v-empresa" maxlength="120"
+          <label for="v-placa" class="block text-sm font-medium text-slate-700">Placa del vehículo</label>
+          <input id="v-placa" maxlength="10" autocomplete="off" placeholder="Opcional"
                  class="mt-1.5 w-full rounded-xl border-0 bg-slate-50 px-3 py-2.5 ring-1 ring-slate-300
-                        focus:bg-white focus:ring-2 focus:ring-slate-900">
+                        focus:bg-white focus:ring-2 focus:ring-slate-900 uppercase">
         </div>
         <div>
           <label for="v-telefono" class="block text-sm font-medium text-slate-700">Teléfono</label>
@@ -203,7 +223,8 @@
         </div>
       </div>
       <div>
-        <label for="v-anfitrion" class="block text-sm font-medium text-slate-700">¿A quién visita?</label>
+        <label for="v-anfitrion" class="block text-sm font-medium text-slate-700">¿A quién visita?
+          <span id="v-anfitrion-opcional" class="hidden font-normal text-slate-500">(opcional)</span></label>
         <input id="v-anfitrion" list="anfitriones" autocomplete="off" maxlength="120"
                placeholder="Escriba el nombre"
                class="mt-1.5 w-full rounded-xl border-0 bg-slate-50 px-3 py-2.5 ring-1 ring-slate-300

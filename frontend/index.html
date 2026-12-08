@@ -54,9 +54,59 @@
       </button>
 
       <p class="mt-4 text-center text-xs leading-relaxed text-slate-500">
-        No usamos contraseñas. Le enviaremos un código de un solo uso
+        Le enviaremos un código de un solo uso
         al correo institucional registrado en Talento Humano.
       </p>
+      <button type="button" id="ir-garita"
+              class="mt-4 w-full rounded-xl bg-slate-100 px-4 py-3 text-sm font-medium text-slate-800 hover:bg-slate-200">
+        🛡️ Personal de garita: ingresar con usuario y contraseña
+      </button>
+    </form>
+
+    <!-- Garita: usuario y contraseña (guardias de la empresa contratada) ---- -->
+    <form id="paso-garita" class="hidden" novalidate>
+      <h2 class="text-lg font-semibold">Ingreso de garita</h2>
+      <p class="mt-1 text-sm text-slate-600">Con el usuario y la contraseña que le dio Talento Humano.</p>
+      <label class="mt-4 block text-sm font-medium text-slate-700">Usuario
+        <input id="g-usuario" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40"
+               class="mt-1 w-full rounded-xl border-0 bg-slate-50 px-4 py-3 ring-1 ring-slate-300 outline-none focus:bg-white focus:ring-2 focus:ring-slate-900"></label>
+      <label class="mt-3 block text-sm font-medium text-slate-700">Contraseña
+        <input id="g-contrasena" type="password" autocomplete="current-password" maxlength="200"
+               class="mt-1 w-full rounded-xl border-0 bg-slate-50 px-4 py-3 ring-1 ring-slate-300 outline-none focus:bg-white focus:ring-2 focus:ring-slate-900"></label>
+      <p id="g-error" class="mt-2 hidden text-sm text-rose-600" role="alert"></p>
+      <button type="submit" id="g-entrar"
+              class="mt-5 w-full rounded-xl bg-slate-900 px-4 py-3 font-medium text-white hover:bg-slate-800 disabled:opacity-50">
+        Entrar a la garita</button>
+      <div class="mt-4 flex justify-between text-sm">
+        <button type="button" data-volver-cedula class="font-medium text-slate-600 underline">Volver</button>
+        <button type="button" id="ir-solicitud" class="font-medium text-slate-900 underline">Soy guardia nuevo</button>
+      </div>
+    </form>
+
+    <!-- Garita: un guardia nuevo pide su acceso (lo aprueba Talento Humano) -- -->
+    <form id="paso-solicitud" class="hidden" novalidate>
+      <h2 class="text-lg font-semibold">Pedir acceso a la garita</h2>
+      <p class="mt-1 text-sm text-slate-600">Sus datos quedan a revisión de Talento Humano. Podrá entrar cuando
+        aprueben su solicitud.</p>
+      <label class="mt-4 block text-sm font-medium text-slate-700">Nombres y apellidos completos
+        <input id="s-nombre" maxlength="120" autocomplete="name" class="mt-1 w-full rounded-xl border-0 bg-slate-50 px-4 py-3 ring-1 ring-slate-300 outline-none focus:bg-white focus:ring-2 focus:ring-slate-900"></label>
+      <label class="mt-3 block text-sm font-medium text-slate-700">Cédula de identidad
+        <input id="s-cedula" inputmode="numeric" maxlength="10" class="mt-1 w-full rounded-xl border-0 bg-slate-50 px-4 py-3 ring-1 ring-slate-300 outline-none focus:bg-white focus:ring-2 focus:ring-slate-900"></label>
+      <label class="mt-3 block text-sm font-medium text-slate-700">Empresa de seguridad
+        <input id="s-empresa" maxlength="120" class="mt-1 w-full rounded-xl border-0 bg-slate-50 px-4 py-3 ring-1 ring-slate-300 outline-none focus:bg-white focus:ring-2 focus:ring-slate-900"></label>
+      <label class="mt-3 block text-sm font-medium text-slate-700">Sede
+        <select id="s-sede" class="mt-1 w-full rounded-xl border-0 bg-slate-50 px-4 py-3 ring-1 ring-slate-300 outline-none focus:bg-white focus:ring-2 focus:ring-slate-900"></select></label>
+      <label class="mt-3 block text-sm font-medium text-slate-700">Usuario que quiere usar
+        <input id="s-usuario" autocapitalize="none" spellcheck="false" maxlength="40" placeholder="nombre.apellido"
+               class="mt-1 w-full rounded-xl border-0 bg-slate-50 px-4 py-3 ring-1 ring-slate-300 outline-none focus:bg-white focus:ring-2 focus:ring-slate-900"></label>
+      <label class="mt-3 block text-sm font-medium text-slate-700">Contraseña (8 o más, con letras y números)
+        <input id="s-contrasena" type="password" autocomplete="new-password" maxlength="200" class="mt-1 w-full rounded-xl border-0 bg-slate-50 px-4 py-3 ring-1 ring-slate-300 outline-none focus:bg-white focus:ring-2 focus:ring-slate-900"></label>
+      <p id="s-error" class="mt-2 hidden text-sm text-rose-600" role="alert"></p>
+      <p id="s-ok" class="mt-2 hidden rounded-xl bg-emerald-50 p-3 text-sm text-emerald-900"></p>
+      <button type="submit" id="s-enviar"
+              class="mt-5 w-full rounded-xl bg-slate-900 px-4 py-3 font-medium text-white hover:bg-slate-800 disabled:opacity-50">
+        Enviar solicitud</button>
+      <button type="button" data-volver-garita class="mt-4 w-full text-sm font-medium text-slate-600 underline">Volver</button>
     </form>
 
     <!-- Alta por correo: registrar dónde recibir el código ----------------- -->
@@ -307,6 +357,55 @@
     Sus datos se tratan conforme a la Ley Orgánica de Protección de Datos Personales.
   </p>
 </main>
+
+<script type="module">
+/* Ingreso de garita con usuario y contraseña, y solicitud de acceso. Aparte
+   del ingreso por cédula: no toca ese flujo. */
+import { api, sesion, llenarSedes } from "./js/api.js";
+const $g = (id) => document.getElementById(id);
+const formas = ["paso-cedula", "paso-garita", "paso-solicitud"];
+const ver = (id) => formas.forEach((f) => $g(f).classList.toggle("hidden", f !== id));
+const error = (id, texto) => { $g(id).textContent = texto; $g(id).classList.toggle("hidden", !texto); };
+
+$g("ir-garita").addEventListener("click", () => { ver("paso-garita"); $g("g-usuario").focus(); });
+document.querySelector("[data-volver-cedula]").addEventListener("click", () => ver("paso-cedula"));
+document.querySelector("[data-volver-garita]").addEventListener("click", () => ver("paso-garita"));
+$g("ir-solicitud").addEventListener("click", () => { ver("paso-solicitud"); llenarSedes($g("s-sede")); });
+$g("s-cedula").addEventListener("input", (e) => { e.target.value = e.target.value.replace(/\D/g, "").slice(0, 10); });
+
+$g("paso-garita").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  error("g-error", "");
+  const boton = $g("g-entrar");
+  boton.disabled = true;
+  try {
+    const r = await api.ingresarGarita($g("g-usuario").value.trim(), $g("g-contrasena").value);
+    sesion.guardar(r);
+    location.href = "garita.html";
+  } catch (err) {
+    error("g-error", err.message);
+    $g("g-contrasena").value = "";
+  } finally { boton.disabled = false; }
+});
+
+$g("paso-solicitud").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  error("s-error", "");
+  const boton = $g("s-enviar");
+  boton.disabled = true;
+  try {
+    const r = await api.solicitarAccesoGarita({
+      nombre: $g("s-nombre").value.trim(), cedula: $g("s-cedula").value.trim(),
+      empresa: $g("s-empresa").value.trim(), region: $g("s-sede").value || "sierra",
+      usuario: $g("s-usuario").value.trim(), contrasena: $g("s-contrasena").value,
+    });
+    $g("s-ok").textContent = r.mensaje;
+    $g("s-ok").classList.remove("hidden");
+    e.target.querySelectorAll("input").forEach((i) => { i.value = ""; });
+  } catch (err) { error("s-error", err.message); }
+  finally { boton.disabled = false; }
+});
+</script>
 
 <script type="module">
 import { api, sesion, validarCedula, ErrorApi, esc } from "./js/api.js";

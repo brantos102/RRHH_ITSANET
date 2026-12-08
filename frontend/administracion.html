@@ -157,8 +157,12 @@
                class="rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-300">
         <input id="sg-nombre" maxlength="120" required placeholder="Nombres y apellidos"
                class="rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-300">
-        <input id="sg-correo" type="email" required placeholder="Correo para su código"
+        <input id="sg-correo" type="email" placeholder="Correo (opcional si tiene usuario)"
                class="rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-300">
+        <input id="sg-usuario" maxlength="40" autocapitalize="none" spellcheck="false"
+               placeholder="Usuario (p. ej. juan.perez)" class="rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-300">
+        <input id="sg-contrasena" type="text" autocomplete="off" maxlength="200"
+               placeholder="Contraseña inicial (la cambiará al entrar)" class="rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-300">
         <input id="sg-empresa" list="sg-empresas" maxlength="120" required placeholder="Empresa de seguridad"
                class="rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-300">
         <div class="flex gap-2">
@@ -167,6 +171,16 @@
         </div>
       </form>
       <datalist id="sg-empresas"></datalist>
+      <p class="mt-2 text-xs text-slate-500">Con <b>usuario y contraseña</b> el guardia entra sin correo, por «Personal
+        de garita» en la pantalla de ingreso; la contraseña inicial es temporal y la cambia en su primer ingreso. Con
+        <b>correo</b>, entra con su cédula y el código que le llega.</p>
+    </div>
+
+    <div id="sg-caja-solicitudes" class="hidden rounded-2xl bg-cyan-50 p-5 ring-1 ring-cyan-200">
+      <h3 class="font-medium text-cyan-950">Guardias que piden acceso</h3>
+      <p class="mt-0.5 text-sm text-cyan-900">Se registraron desde la pantalla de ingreso. No pueden entrar hasta que
+        usted apruebe. Compare nombre y cédula con su documento o con la lista de la contratista.</p>
+      <ul id="sg-solicitudes" class="mt-3 divide-y divide-cyan-100"></ul>
     </div>
 
     <div id="sg-caja-candidatos" class="hidden rounded-2xl bg-amber-50 p-5 ring-1 ring-amber-200">

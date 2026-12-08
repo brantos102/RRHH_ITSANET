@@ -31,7 +31,7 @@
     <div id="lista-sin-cerrar" class="mt-3 space-y-2"></div>
   </section>
 
-  <div class="grid gap-4 lg:grid-cols-[1fr_22rem]">
+  <div id="rejilla-temporal" class="grid gap-4 lg:grid-cols-[1fr_22rem]">
 
     <!-- ===== Registro de jornadas ===== -->
     <section class="rounded-2xl bg-white shadow-sm ring-1 ring-slate-200">
@@ -40,10 +40,12 @@
           <h1 class="font-medium">Personal temporal</h1>
           <p id="resumen-temporal" class="mt-0.5 text-sm text-slate-500">Cargando…</p>
         </div>
-        <div class="flex items-center gap-2">
-          <input type="search" id="buscar-temporal" placeholder="Nombre, cédula o labor"
-                 class="w-52 rounded-xl border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-300
-                        focus:bg-white focus:ring-2 focus:ring-slate-900">
+        <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <input type="search" id="buscar-temporal" placeholder="Buscar nombre o cédula"
+                 title="Si queda una sola persona, Enter registra su entrada o su salida"
+                 autocomplete="off"
+                 class="min-w-0 flex-1 rounded-xl border-0 bg-slate-50 px-3 py-2.5 text-base ring-1 ring-slate-300
+                        focus:bg-white focus:ring-2 focus:ring-slate-900 sm:w-72 sm:flex-none">
           <button id="btn-escanear-temporal" type="button"
                   class="rounded-xl bg-sky-50 px-3 py-2 text-sm font-medium text-sky-900 ring-1
                          ring-sky-200 hover:bg-sky-100">📷 Escanear</button>
@@ -52,6 +54,14 @@
                          hover:bg-slate-800">+ Registrar</button>
         </div>
       </header>
+      <!-- En la hora pico: ver solo a quien está dentro (salidas) o a quien
+           falta entrar (entradas). -->
+      <div id="filtros-temporal" class="flex flex-wrap gap-2 border-b border-slate-100 px-5 py-2.5 text-sm">
+        <button type="button" data-filtro="todos" class="rounded-full px-3 py-1 font-medium">Todos</button>
+        <button type="button" data-filtro="dentro" class="rounded-full px-3 py-1 font-medium">Dentro ahora</button>
+        <button type="button" data-filtro="sin_registrar" class="rounded-full px-3 py-1 font-medium">Por entrar</button>
+        <span class="ml-auto self-center text-xs text-slate-500">Hora pico: escriba parte de la cédula y pulse Enter</span>
+      </div>
       <div id="lista-temporal" class="divide-y divide-slate-100">
         <p class="px-5 py-10 text-center text-sm text-slate-500">Cargando…</p>
       </div>
@@ -205,7 +215,7 @@
 <dialog id="modal-temporal" class="w-[min(100vw-1.5rem,30rem)] rounded-2xl p-0">
   <form id="form-temporal" method="dialog">
     <div class="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-      <h2 class="font-semibold">Registrar operario temporal</h2>
+      <h2 class="font-semibold">Registrar personal temporal</h2>
       <button type="button" data-cerrar class="rounded-lg px-2 py-1 text-slate-400 hover:bg-slate-100">✕</button>
     </div>
     <div class="space-y-3 px-5 py-4">
@@ -228,16 +238,16 @@
       </div>
       <div class="grid grid-cols-2 gap-3">
         <div>
-          <label for="t-labor" class="block text-sm font-medium text-slate-700">Labor</label>
-          <input id="t-labor" maxlength="120" placeholder="Estibador, bodega…"
-                 class="mt-1.5 w-full rounded-xl border-0 bg-slate-50 px-3 py-2.5 text-sm
-                        ring-1 ring-slate-300 focus:bg-white focus:ring-2 focus:ring-slate-900">
+          <label for="t-proveedor" class="block text-sm font-medium text-slate-700">Viene de parte de</label>
+          <input id="t-proveedor" maxlength="120" list="t-proveedores" placeholder="Agencia o empresa que lo envía"
+                 class="mt-1.5 w-full rounded-xl border-0 bg-slate-50 px-3 py-2.5 text-sm ring-1 ring-slate-300 focus:bg-white focus:ring-2 focus:ring-slate-900">
+          <datalist id="t-proveedores"></datalist>
         </div>
         <div>
-          <label for="t-proveedor" class="block text-sm font-medium text-slate-700">Proveedor</label>
-          <input id="t-proveedor" maxlength="120" placeholder="Quién lo contrata"
-                 class="mt-1.5 w-full rounded-xl border-0 bg-slate-50 px-3 py-2.5 text-sm
-                        ring-1 ring-slate-300 focus:bg-white focus:ring-2 focus:ring-slate-900">
+          <label for="t-labor" class="block text-sm font-medium text-slate-700">Trabajará para</label>
+          <input id="t-labor" maxlength="120" list="t-labores" placeholder="Área, cliente o labor"
+                 class="mt-1.5 w-full rounded-xl border-0 bg-slate-50 px-3 py-2.5 text-sm ring-1 ring-slate-300 focus:bg-white focus:ring-2 focus:ring-slate-900">
+          <datalist id="t-labores"></datalist>
         </div>
       </div>
       <div class="grid grid-cols-2 gap-3">
@@ -248,6 +258,13 @@
                         ring-1 ring-slate-300 focus:bg-white focus:ring-2 focus:ring-slate-900">
         </div>
       </div>
+      <div class="rounded-xl bg-emerald-50 p-3 ring-1 ring-emerald-200">
+        <label class="flex items-center gap-2 text-sm font-medium text-emerald-950">
+          <input id="t-entra-ya" type="checkbox" checked class="h-5 w-5"> Registrar su entrada ahora</label>
+        <label class="mt-2 flex items-center gap-2 text-sm text-emerald-900">Hora de entrada
+          <input id="t-hora" type="time" class="rounded-lg border-0 bg-white px-2 py-1.5 text-base ring-1 ring-emerald-300">
+          <span class="text-xs text-emerald-800">(cámbiela si entró antes)</span></label>
+      </div>
       <p id="t-error" class="hidden rounded-xl bg-rose-50 p-3 text-sm text-rose-800"></p>
     </div>
     <div class="flex gap-3 border-t border-slate-200 px-5 py-4">
@@ -257,6 +274,20 @@
       <button type="submit" class="flex-1 rounded-xl bg-slate-900 px-4 py-3 font-medium text-white hover:bg-slate-800">
         Registrar
       </button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Hora indicada por el guardia: «entró a las 07:40» -->
+<dialog id="modal-hora" class="w-[min(100vw-1.5rem,20rem)] rounded-2xl p-0">
+  <form id="form-hora" method="dialog" class="space-y-3 px-5 py-5">
+    <h2 id="hora-titulo" class="font-semibold"></h2>
+    <input id="hora-valor" type="time" required
+           class="w-full rounded-xl border-0 bg-slate-50 px-3 py-3 text-2xl ring-1 ring-slate-300">
+    <p class="text-xs text-slate-500">Solo de hoy y no posterior a ahora. Queda constancia de la hora en que se anotó.</p>
+    <div class="flex gap-2">
+      <button type="button" data-cerrar class="flex-1 rounded-xl bg-slate-100 px-4 py-3 font-medium">Cancelar</button>
+      <button class="flex-1 rounded-xl bg-slate-900 px-4 py-3 font-medium text-white">Registrar</button>
     </div>
   </form>
 </dialog>

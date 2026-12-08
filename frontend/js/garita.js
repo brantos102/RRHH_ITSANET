@@ -163,6 +163,9 @@ escucharLector(async (texto) => {
   const valor = texto.trim();
   const ocho = valor.replace(/[\s-]/g, "");
   if (!/^[0-9a-f-]{36}$/i.test(valor) && !/^\d{8}$/.test(ocho)) {
+    // ¿Es una cédula? Entonces es una visita que entra o sale.
+    const cedula = cedulaDeLectura(valor);
+    if (cedula && validarCedula(cedula)) return atenderCedulaVisita(cedula);
     return avisar("Lo leído no es un código de salida. Escanee el QR del permiso.", true);
   }
   if ($("veredicto").open) $("veredicto").close();
@@ -450,16 +453,27 @@ function pintarPanelDelDia(datos) {
   }).join("");
 }
 
+const TIPOS_VISITA = {
+  courier: { texto: "Courier", motivo: "Retiro o entrega de paquetes" },
+  cliente: { texto: "Cliente", motivo: "Revisión de productos o reunión" },
+  proveedor: { texto: "Proveedor", motivo: "Entrega o servicio de proveedor" },
+  evaluacion: { texto: "Evaluación", motivo: "Evaluación o auditoría de la empresa" },
+  otro: { texto: "Otro", motivo: "" },
+};
+let visitasDentro = [];
+
 async function cargarVisitas() {
   const visitas = await api.visitantesDentro();
+  visitasDentro = visitas;
   $("lista-visitas").innerHTML = visitas.length
     ? visitas.map((v) => `
         <div class="rounded-xl bg-slate-50 px-3 py-2.5">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
-              <p class="truncate text-sm font-medium">${esc(v.nombre)}</p>
+              <p class="truncate text-sm font-medium">${esc(v.nombre)}${v.tipo_visita
+                ? ` <span class="ml-1 rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-800">${esc(TIPOS_VISITA[v.tipo_visita]?.texto || v.tipo_visita)}</span>` : ""}</p>
               <p class="truncate text-xs text-slate-600">
-                ${esc(v.cedula)}${v.empresa ? " · " + esc(v.empresa) : ""}
+                ${esc(v.cedula)}${v.empresa ? " · " + esc(v.empresa) : ""}${v.placa ? " · 🚗 " + esc(v.placa) : ""}
               </p>
               <p class="mt-0.5 truncate text-xs text-slate-500">
                 ${esc(v.motivo_visita)}${v.visita_a ? " · visita a " + esc(v.visita_a) : ""}
@@ -510,13 +524,82 @@ const MOVIMIENTOS = {
 };
 
 /* ------------------------------------------------------------- visitas */
-$("btn-nueva-visita").addEventListener("click", () => {
+let tipoVisita = null;
+let motivoSugerido = "";
+function elegirTipo(tipo) {
+  tipoVisita = tipo;
+  document.querySelectorAll("#v-tipos [data-tipo]").forEach((b) => {
+    b.className = `rounded-full px-3 py-1.5 font-medium ${b.dataset.tipo === tipo
+      ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`;
+  });
+  // El motivo se propone según quién llega, sin pisar lo que el guardia escribió.
+  const motivo = TIPOS_VISITA[tipo]?.motivo || "";
+  if (!$("v-motivo").value.trim() || $("v-motivo").value === motivoSugerido) {
+    $("v-motivo").value = motivo;
+    motivoSugerido = motivo;
+  }
+  // El courier retira o entrega en garita/bodega: no siempre visita a alguien.
+  $("v-anfitrion-opcional").classList.toggle("hidden", tipo !== "courier");
+}
+document.querySelectorAll("#v-tipos [data-tipo]").forEach((b) =>
+  b.addEventListener("click", () => elegirTipo(b.dataset.tipo)));
+
+function abrirVisita(datos = null) {
   $("form-visita").reset();
+  motivoSugerido = "";
+  ultimaConsultada = "";
+  elegirTipo(null);
   $("v-error").classList.add("hidden");
   $("v-error-cedula").classList.add("hidden");
+  $("v-conocido").classList.add("hidden");
+  api.empresasVisitantes().then((lista) => {
+    $("v-empresas").innerHTML = lista.map((v) => `<option value="${esc(v)}">`).join("");
+  }).catch(() => {});
   $("modal-visita").showModal();
-  $("v-cedula").focus();
-});
+  if (datos?.cedula) {
+    $("v-cedula").value = datos.cedula;
+    if (datos.nombre) $("v-nombre").value = datos.nombre;
+    completarConocido(datos.cedula);
+  } else {
+    $("v-cedula").focus();
+  }
+}
+$("btn-nueva-visita").addEventListener("click", () => abrirVisita());
+
+/* Quien ya vino antes (el courier de todos los días): sus datos se llenan
+   solos y el guardia solo confirma. Nada se inventa: son los de su última
+   visita y se pueden corregir. */
+let ultimaConsultada = "";
+async function completarConocido(cedula) {
+  if (cedula === ultimaConsultada) return;
+  ultimaConsultada = cedula;
+  try {
+    const c = await api.visitanteConocido(cedula);
+    if (!c.conocido || $("v-cedula").value !== cedula) return;
+    const poner = (id, valor) => { if (valor && !$(id).value.trim()) $(id).value = valor; };
+    poner("v-nombre", c.nombre);
+    poner("v-empresa", c.empresa);
+    poner("v-telefono", c.telefono);
+    poner("v-placa", c.placa);
+    if (c.tipo_visita && !tipoVisita) elegirTipo(c.tipo_visita);
+    $("v-conocido").textContent = `Ya vino antes (${fechaHora(c.ingreso_en)}). Revise que los datos sigan correctos.`;
+    $("v-conocido").classList.remove("hidden");
+  } catch { /* es una ayuda */ }
+}
+
+/* Cédula escaneada en la garita: si esa persona está dentro como visita, se
+   registra su salida; si no, se abre el registro con la cédula puesta. */
+async function atenderCedulaVisita(cedula) {
+  if (document.querySelector("dialog[open]")) return;
+  const dentro = visitasDentro.find((v) => v.cedula === cedula);
+  if (!dentro) return abrirVisita({ cedula });
+  try {
+    avisar((await api.salidaVisita(dentro.id)).mensaje);
+    await cargarTodo();
+  } catch (err) {
+    avisar(err.message, true);
+  }
+}
 
 document.addEventListener("click", async (e) => {
   if (e.target.closest("[data-cerrar]")) {
@@ -543,6 +626,7 @@ $("v-escanear").addEventListener("click", async () => {
   $("v-cedula").value = datos.cedula;
   if (datos.nombre) $("v-nombre").value = datos.nombre;
   $("v-error-cedula").classList.add("hidden");
+  completarConocido(datos.cedula);
 });
 
 $("v-cedula").addEventListener("input", (e) => {
@@ -557,6 +641,7 @@ $("v-cedula").addEventListener("input", (e) => {
     error.classList.remove("hidden");
   } else {
     error.classList.add("hidden");
+    if (e.target.value.length === 10) completarConocido(e.target.value);
   }
 });
 
@@ -590,6 +675,8 @@ $("form-visita").addEventListener("submit", async (e) => {
       telefono: $("v-telefono").value.trim() || null,
       motivo_visita: $("v-motivo").value.trim(),
       a_quien_visita_texto: $("v-anfitrion").value.trim() || null,
+      tipo_visita: tipoVisita,
+      placa: $("v-placa").value.trim() || null,
     });
     $("modal-visita").close();
     avisar(r.mensaje);

@@ -27,6 +27,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from ..audit import registrar
 from ..cedula import es_cedula_valida, normalizar_cedula
+from .. import contrasenas
 from ..db import ejecutar, nuevo_id, obtener_todos, obtener_uno, transaccion
 from ..deps import exigir_rol
 from ..exportar import Informe, entregar
@@ -54,7 +55,7 @@ def _limpio(texto: str | None) -> str:
 async def resumen(usuario: TH) -> dict:
     guardias = await obtener_todos(
         """SELECT u.id, u.cedula, u.nombre, u.email, u.empresa_externa AS empresa, u.activo,
-                  u.cuenta_compartida AS compartida,
+                  u.cuenta_compartida AS compartida, u.usuario, u.contrasena_temporal,
                   COALESCE(u.region, 'sierra') AS region, g.sede,
                   (SELECT MAX(s.creada_en) FROM sesiones s WHERE s.user_id = u.id) AS ultimo_ingreso,
                   (SELECT COUNT(*) FROM access_logs a WHERE a.guardia_id = u.id
@@ -63,8 +64,15 @@ async def resumen(usuario: TH) -> dict:
                      WHERE (j.registro_entrada = u.id AND j.entrada_en > NOW(6) - INTERVAL 30 DAY)
                         OR (j.registro_salida = u.id AND j.salida_en > NOW(6) - INTERVAL 30 DAY)) AS registros_30d
              FROM users u LEFT JOIN regiones g ON g.codigo = COALESCE(u.region, 'sierra')
-            WHERE u.rol = 'guardia'
+            WHERE u.rol = 'guardia' AND u.acceso_solicitado_en IS NULL
             ORDER BY u.activo DESC, u.nombre""")
+    # Guardias que pidieron acceso desde la pantalla de ingreso.
+    solicitudes = await obtener_todos(
+        """SELECT u.id, u.cedula, u.nombre, u.usuario, u.empresa_externa AS empresa, u.acceso_solicitado_en,
+                  g.sede
+             FROM users u LEFT JOIN regiones g ON g.codigo = COALESCE(u.region, 'sierra')
+            WHERE u.rol = 'guardia' AND u.acceso_solicitado_en IS NOT NULL AND NOT u.activo
+            ORDER BY u.acceso_solicitado_en""")
     # Quien está cargado como personal de la empresa pero parece del área de
     # seguridad: ve permisos y vacaciones, y tiene saldo, que no le tocan.
     candidatos = await obtener_todos(
@@ -93,7 +101,9 @@ async def resumen(usuario: TH) -> dict:
         """SELECT DISTINCT empresa_externa AS e FROM users
             WHERE empresa_externa IS NOT NULL AND empresa_externa <> '' ORDER BY 1""")]
     return {
+        "solicitudes": [{**s, "id": str(s["id"])} for s in solicitudes],
         "guardias": [{**g, "id": str(g["id"]), "activo": bool(g["activo"]), "compartida": bool(g["compartida"]),
+                      "contrasena_temporal": bool(g["contrasena_temporal"]),
                       "registros_30d": int(g["registros_30d"] or 0),
                       "miembros": por_cuenta.get(str(g["id"]), [])} for g in guardias],
         "candidatos": [{**c, "id": str(c["id"]), "en_tramite": int(c["en_tramite"]),
@@ -106,7 +116,11 @@ async def resumen(usuario: TH) -> dict:
 class NuevoGuardia(BaseModel):
     cedula: str
     nombre: str = Field(..., min_length=3, max_length=120)
-    email: EmailStr
+    # Con correo entra con su cédula y un código; con usuario y contraseña, sin
+    # correo. Hace falta al menos uno de los dos.
+    email: EmailStr | None = None
+    usuario: str | None = Field(None, max_length=40)
+    contrasena: str | None = Field(None, max_length=200)
     empresa: str = Field(..., min_length=2, max_length=120)
     region: str = Field("sierra", max_length=20)
     # Cuenta de garita compartida: la usan varios guardias, que eligen su
@@ -134,23 +148,44 @@ async def alta(datos: NuevoGuardia, request: Request, usuario: TH) -> dict:
             f"Esa cédula ya está registrada ({ya['nombre']}). " + (
                 "Ya es personal de seguridad." if ya["rol"] == "guardia" else
                 "Si es del área de seguridad, use «Pasar a personal de seguridad»."))})
-    if await obtener_uno("SELECT 1 AS x FROM users WHERE email = %s", (str(datos.email),)):
+    if datos.email and await obtener_uno("SELECT 1 AS x FROM users WHERE email = %s", (str(datos.email),)):
         raise HTTPException(status_code=409, detail={"mensaje": "Ese correo ya lo usa otra persona."})
+    usuario_g = contrasenas.normalizar_usuario(datos.usuario) if datos.usuario else None
+    if not datos.email and not (usuario_g and datos.contrasena):
+        raise HTTPException(status_code=422, detail={
+            "mensaje": "Indique un correo (entra con código) o un usuario y una contraseña (entra sin correo)."})
+    if usuario_g:
+        if not contrasenas.USUARIO_VALIDO.match(usuario_g):
+            raise HTTPException(status_code=422, detail={
+                "mensaje": "El usuario debe tener de 4 a 40 letras, números, punto, guion o guion bajo, sin espacios."})
+        if not datos.contrasena:
+            raise HTTPException(status_code=422, detail={"mensaje": "Indique la contraseña inicial."})
+        falla = contrasenas.problema(datos.contrasena, usuario=usuario_g, cedula=datos.cedula)
+        if falla:
+            raise HTTPException(status_code=422, detail={"mensaje": falla})
+        if await obtener_uno("SELECT 1 AS x FROM users WHERE usuario = %s", (usuario_g,)):
+            raise HTTPException(status_code=409, detail={"mensaje": "Ese usuario ya está en uso. Elija otro."})
     nuevo = nuevo_id()
     # La fecha de ingreso es obligatoria en la base; para un guardia es la
     # fecha en que se le habilita la garita, no un dato laboral.
     await ejecutar(
         """INSERT INTO users (id, cedula, nombre, email, rol, cargo, departamento, fecha_ingreso,
-                              region, ciudad, empresa_externa, dias_vacaciones, cuenta_compartida)
+                              region, ciudad, empresa_externa, dias_vacaciones, cuenta_compartida,
+                              usuario, contrasena_hash, contrasena_temporal)
            VALUES (%s, %s, %s, %s, 'guardia', %s, %s, CURRENT_DATE(), %s,
-                   (SELECT sede FROM regiones WHERE codigo = %s), %s, 0, %s)""",
-        (nuevo, datos.cedula, _limpio(datos.nombre), str(datos.email),
+                   (SELECT sede FROM regiones WHERE codigo = %s), %s, 0, %s, %s, %s, %s)""",
+        (nuevo, datos.cedula, _limpio(datos.nombre), str(datos.email) if datos.email else None,
          "Cuenta de garita" if datos.compartida else CARGO, AREA,
-         datos.region, datos.region, _limpio(datos.empresa), datos.compartida))
+         datos.region, datos.region, _limpio(datos.empresa), datos.compartida,
+         usuario_g, contrasenas.cifrar(datos.contrasena) if usuario_g else None, bool(usuario_g)))
     await registrar(request, "guardia_creado", user_id=str(usuario["id"]), cedula=usuario["cedula"],
                     entidad="users", entidad_id=str(nuevo),
                     detalle={"cedula": datos.cedula, "empresa": _limpio(datos.empresa), "region": datos.region,
-                             "compartida": datos.compartida})
+                             "compartida": datos.compartida, "usuario": usuario_g})
+    if usuario_g and not datos.compartida:
+        return {"id": str(nuevo), "mensaje": (
+            f"{_limpio(datos.nombre)} quedó habilitado. Entra con el usuario «{usuario_g}» y la contraseña que "
+            "usted le dio; en su primer ingreso tendrá que cambiarla.")}
     if datos.compartida:
         return {"id": str(nuevo), "mensaje": (
             f"Cuenta «{_limpio(datos.nombre)}» creada. Se entra con la cédula {datos.cedula[-4:].rjust(10, '•')} y "
@@ -229,6 +264,10 @@ class CambioGuardia(BaseModel):
     empresa: str | None = Field(None, min_length=2, max_length=120)
     activo: bool | None = None
     compartida: bool | None = None
+    usuario: str | None = Field(None, max_length=40)
+    # Contraseña nueva que pone Talento Humano (olvido, o primer acceso):
+    # queda como temporal y el guardia la cambia al entrar.
+    nueva_contrasena: str | None = Field(None, max_length=200)
     motivo: str = Field(..., max_length=300)
 
 
@@ -239,7 +278,7 @@ async def cambiar(user_id: uuid.UUID, datos: CambioGuardia, request: Request, us
     motivo = _limpio(datos.motivo)
     if len(motivo) < 5:
         raise HTTPException(status_code=422, detail={"mensaje": "Indique el motivo: queda en la bitácora."})
-    g = await obtener_uno("SELECT id, nombre, rol, activo, empresa_externa FROM users WHERE id = %s",
+    g = await obtener_uno("SELECT id, nombre, rol, activo, empresa_externa, usuario, cedula FROM users WHERE id = %s",
                           (str(user_id),))
     if g is None or g["rol"] != "guardia":
         raise HTTPException(status_code=404, detail={"mensaje": "No es personal de seguridad."})
@@ -253,18 +292,68 @@ async def cambiar(user_id: uuid.UUID, datos: CambioGuardia, request: Request, us
     if datos.compartida is not None:
         cambios.append("cuenta_compartida = %s")
         valores.append(datos.compartida)
+    nuevo_usuario = contrasenas.normalizar_usuario(datos.usuario) if datos.usuario else None
+    if nuevo_usuario and nuevo_usuario != g["usuario"]:
+        if not contrasenas.USUARIO_VALIDO.match(nuevo_usuario):
+            raise HTTPException(status_code=422, detail={
+                "mensaje": "El usuario debe tener de 4 a 40 letras, números, punto, guion o guion bajo, sin espacios."})
+        if await obtener_uno("SELECT 1 AS x FROM users WHERE usuario = %s AND id <> %s", (nuevo_usuario, str(user_id))):
+            raise HTTPException(status_code=409, detail={"mensaje": "Ese usuario ya está en uso. Elija otro."})
+        cambios.append("usuario = %s")
+        valores.append(nuevo_usuario)
+    if datos.nueva_contrasena:
+        if not (nuevo_usuario or g["usuario"]):
+            raise HTTPException(status_code=422, detail={"mensaje": "Asígnele primero un usuario."})
+        falla = contrasenas.problema(datos.nueva_contrasena, usuario=nuevo_usuario or g["usuario"] or "",
+                                     cedula=g["cedula"])
+        if falla:
+            raise HTTPException(status_code=422, detail={"mensaje": falla})
+        cambios.append("contrasena_hash = %s")
+        valores.append(contrasenas.cifrar(datos.nueva_contrasena))
+        cambios.append("contrasena_temporal = TRUE")
     if not cambios:
         raise HTTPException(status_code=422, detail={"mensaje": "No indicó ningún cambio."})
     await ejecutar(f"UPDATE users SET {', '.join(cambios)} WHERE id = %s", (*valores, str(user_id)))
-    if datos.activo is False:
+    if datos.activo is False or datos.nueva_contrasena:
         await sesiones.cerrar_todas(str(user_id), "talento_humano", str(usuario["id"]))
     await registrar(request, "guardia_modificado", user_id=str(usuario["id"]), cedula=usuario["cedula"],
                     entidad="users", entidad_id=str(user_id),
                     detalle={"empresa": datos.empresa, "activo": datos.activo, "compartida": datos.compartida,
+                             "usuario": nuevo_usuario, "contrasena_restablecida": bool(datos.nueva_contrasena),
                              "motivo": motivo})
     que = ("dado de baja: ya no puede entrar" if datos.activo is False else
-           "habilitado otra vez" if datos.activo else "actualizado")
+           "habilitado otra vez" if datos.activo else
+           "con contraseña nueva: la cambiará en su próximo ingreso" if datos.nueva_contrasena else "actualizado")
     return {"mensaje": f"{g['nombre']} {que}."}
+
+
+# ------------------------------------------ solicitudes de acceso de guardias
+class DecisionSolicitud(BaseModel):
+    aprobar: bool
+    motivo: str | None = Field(None, max_length=300)
+
+
+@router.post("/admin/seguridad/solicitudes/{user_id}")
+async def decidir_solicitud(user_id: uuid.UUID, datos: DecisionSolicitud, request: Request, usuario: TH) -> dict:
+    """Aprobar (queda activo y puede entrar) o rechazar (se borra: nunca entró
+    ni registró nada) la solicitud de un guardia."""
+    s = await obtener_uno(
+        """SELECT id, nombre, cedula, usuario FROM users
+            WHERE id = %s AND rol = 'guardia' AND acceso_solicitado_en IS NOT NULL AND NOT activo""",
+        (str(user_id),))
+    if s is None:
+        raise HTTPException(status_code=404, detail={"mensaje": "Esa solicitud ya no está pendiente."})
+    if datos.aprobar:
+        await ejecutar("UPDATE users SET activo = TRUE, acceso_solicitado_en = NULL WHERE id = %s", (str(user_id),))
+    else:
+        await ejecutar("DELETE FROM notifications WHERE entidad = 'users' AND entidad_id = %s", (str(user_id),))
+        await ejecutar("DELETE FROM users WHERE id = %s", (str(user_id),))
+    await registrar(request, "garita_acceso_aprobado" if datos.aprobar else "garita_acceso_rechazado",
+                    user_id=str(usuario["id"]), cedula=usuario["cedula"], entidad="users", entidad_id=str(user_id),
+                    detalle={"nombre": s["nombre"], "cedula": s["cedula"], "usuario": s["usuario"],
+                             "motivo": _limpio(datos.motivo)})
+    return {"mensaje": (f"{s['nombre']} ya puede entrar con su usuario «{s['usuario']}»." if datos.aprobar
+                        else f"Solicitud de {s['nombre']} rechazada.")}
 
 
 # ------------------------------------------- guardias de una cuenta compartida

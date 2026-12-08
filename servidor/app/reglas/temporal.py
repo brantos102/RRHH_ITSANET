@@ -26,6 +26,34 @@ def _limpio(texto) -> str:
     return str(texto if texto is not None else "").strip(" ")
 
 
+HORAS_ATRAS = 16
+DESHACER_MIN = 10
+
+
+async def momento_indicado(hhmm: str | None) -> dt.datetime | None:
+    """La hora que indica el guardia («llegó a las 07:40»), hoy. None = ahora.
+
+    Se acepta solo una hora de hoy, no posterior a ahora y de las últimas
+    16 horas: alcanza para anotar a quien entró mientras había fila, y no
+    sirve para inventar jornadas de otros días (eso es de Talento Humano)."""
+    if not hhmm:
+        return None
+    import re
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", hhmm.strip()):
+        raise ReglaDeNegocio("Indique la hora como HH:MM, por ejemplo 07:40.")
+    f = await obtener_uno(
+        f"""SELECT TIMESTAMP(CURRENT_DATE(), %s) AS m,
+                  TIMESTAMP(CURRENT_DATE(), %s) > NOW(6) + INTERVAL 2 MINUTE AS futura,
+                  TIMESTAMP(CURRENT_DATE(), %s) < NOW(6) - INTERVAL {HORAS_ATRAS} HOUR AS vieja""",
+        (hhmm.strip() + ":00",) * 3)
+    if f["futura"]:
+        raise ReglaDeNegocio("La hora no puede ser posterior a la hora actual.")
+    if f["vieja"]:
+        raise ReglaDeNegocio(f"Solo se puede indicar una hora de las últimas {HORAS_ATRAS} horas. "
+                             "Para otros días, Talento Humano corrige la jornada.")
+    return f["m"]
+
+
 async def _operario(temporal_id) -> dict[str, Any]:
     persona = await obtener_uno("SELECT * FROM personal_temporal WHERE id = %s", (str(temporal_id),))
     if persona is None:
@@ -34,7 +62,7 @@ async def _operario(temporal_id) -> dict[str, Any]:
 
 
 async def registrar_entrada(temporal_id, por, observacion: str | None = None,
-                            miembro: str | None = None) -> dict[str, Any]:
+                            miembro: str | None = None, momento: dt.datetime | None = None) -> dict[str, Any]:
     async with transaccion():
         persona = await _operario(temporal_id)
         if not persona["activo"]:
@@ -51,16 +79,17 @@ async def registrar_entrada(temporal_id, por, observacion: str | None = None,
                                  f"({_hhmm(hoy['entrada_en'])} a {_hhmm(hoy['salida_en'])}).")
         jornada_id = nuevo_id()
         await ejecutar(
-            """INSERT INTO jornadas_temporales (id, temporal_id, registro_entrada, miembro_entrada, observacion)
-               VALUES (%s, %s, %s, %s, %s)""",
-            (jornada_id, str(temporal_id), por, miembro, _limpio(observacion) or None))
+            """INSERT INTO jornadas_temporales (id, temporal_id, registro_entrada, miembro_entrada, observacion,
+                                                 entrada_en)
+               VALUES (%s, %s, %s, %s, %s, COALESCE(%s, NOW(6)))""",
+            (jornada_id, str(temporal_id), por, miembro, _limpio(observacion) or None, momento))
         jornada = await obtener_uno("SELECT * FROM jornadas_temporales WHERE id = %s", (jornada_id,))
     return {"jornada_id": str(jornada_id), "nombre": persona["nombre"], "labor": persona["labor"],
             "entrada": jornada["entrada_en"], "movimiento": "entrada"}
 
 
 async def registrar_salida(temporal_id, por, observacion: str | None = None,
-                           miembro: str | None = None) -> dict[str, Any]:
+                           miembro: str | None = None, momento: dt.datetime | None = None) -> dict[str, Any]:
     async with transaccion():
         persona = await _operario(temporal_id)
         jornada = await obtener_uno(
@@ -72,17 +101,51 @@ async def registrar_salida(temporal_id, por, observacion: str | None = None,
         if jornada["salida_en"] is not None:
             raise ReglaDeNegocio(f"{persona['nombre']} ya registró su salida hoy a las "
                                  f"{_hhmm(jornada['salida_en'])}.")
+        if momento is not None and momento < jornada["entrada_en"]:
+            raise ReglaDeNegocio(f"La salida no puede ser antes de la entrada ({_hhmm(jornada['entrada_en'])}).")
         await ejecutar(
             f"""UPDATE jornadas_temporales
-                   SET salida_en = NOW(6), horas = {_HORAS.format(hasta='NOW(6)')},
+                   SET salida_en = COALESCE(%s, NOW(6)), horas = {_HORAS.format(hasta='COALESCE(%s, NOW(6))')},
                        registro_salida = %s, miembro_salida = %s,
                        observacion = COALESCE(NULLIF(%s, ''), observacion)
                  WHERE id = %s""",
-            (por, miembro, _limpio(observacion), str(jornada["id"])))
+            (momento, momento, por, miembro, _limpio(observacion), str(jornada["id"])))
         jornada = await obtener_uno("SELECT * FROM jornadas_temporales WHERE id = %s", (str(jornada["id"]),))
     return {"jornada_id": str(jornada["id"]), "nombre": persona["nombre"],
             "entrada": jornada["entrada_en"], "salida": jornada["salida_en"],
             "horas": jornada["horas"], "movimiento": "salida"}
+
+
+async def deshacer(jornada_id, movimiento: str, por, es_th: bool) -> dict[str, Any]:
+    """Deshacer una entrada o una salida marcada por error (el botón de al
+    lado, la persona equivocada). Solo quien la registró y solo durante
+    unos minutos; después, Talento Humano."""
+    async with transaccion():
+        j = await obtener_uno(
+            f"""SELECT j.*, t.nombre,
+                      j.created_at > NOW(6) - INTERVAL {DESHACER_MIN} MINUTE AS entrada_reciente,
+                      j.updated_at > NOW(6) - INTERVAL {DESHACER_MIN} MINUTE AS salida_reciente
+                 FROM jornadas_temporales j JOIN personal_temporal t ON t.id = j.temporal_id
+                WHERE j.id = %s FOR UPDATE""", (str(jornada_id),))
+        if j is None:
+            raise ReglaDeNegocio("Esa jornada ya no existe.")
+        if movimiento == "entrada":
+            if j["salida_en"] is not None:
+                raise ReglaDeNegocio("Ya tiene salida: deshaga primero la salida.")
+            if not es_th and (str(j["registro_entrada"]) != str(por) or not j["entrada_reciente"]):
+                raise ReglaDeNegocio(f"Solo quien la registró puede deshacerla, y en los primeros {DESHACER_MIN} "
+                                     "minutos. Después, Talento Humano.")
+            await ejecutar("DELETE FROM jornadas_temporales WHERE id = %s", (str(jornada_id),))
+        else:
+            if j["salida_en"] is None:
+                raise ReglaDeNegocio("Esa jornada no tiene salida que deshacer.")
+            if not es_th and (str(j["registro_salida"]) != str(por) or not j["salida_reciente"]):
+                raise ReglaDeNegocio(f"Solo quien la registró puede deshacerla, y en los primeros {DESHACER_MIN} "
+                                     "minutos. Después, Talento Humano.")
+            await ejecutar("""UPDATE jornadas_temporales SET salida_en = NULL, horas = NULL,
+                                     registro_salida = NULL, miembro_salida = NULL WHERE id = %s""",
+                           (str(jornada_id),))
+    return {"nombre": j["nombre"], "entrada": j["entrada_en"], "salida": j["salida_en"]}
 
 
 async def cerrar_jornada(jornada_id, salida: dt.datetime, por, motivo: str | None) -> dict[str, Any]:

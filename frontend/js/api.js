@@ -187,10 +187,13 @@ export const api = {
     peticion("/temporal", { method: "POST", body: JSON.stringify(datos) }),
   editarTemporal: (id, datos) =>
     peticion(`/temporal/${id}`, { method: "PATCH", body: JSON.stringify(datos) }),
-  temporalEntrada: (temporal_id) =>
-    peticion("/temporal/entrada", { method: "POST", body: JSON.stringify({ temporal_id }) }),
-  temporalSalida: (temporal_id) =>
-    peticion("/temporal/salida", { method: "POST", body: JSON.stringify({ temporal_id }) }),
+  deshacerJornada: (id, movimiento) =>
+    peticion(`/temporal/jornadas/${id}/deshacer`, { method: "POST", body: JSON.stringify({ movimiento }) }),
+  sugerenciasTemporal: () => peticion("/temporal/sugerencias"),
+  temporalEntrada: (temporal_id, hora = null) =>
+    peticion("/temporal/entrada", { method: "POST", body: JSON.stringify({ temporal_id, hora }) }),
+  temporalSalida: (temporal_id, hora = null) =>
+    peticion("/temporal/salida", { method: "POST", body: JSON.stringify({ temporal_id, hora }) }),
   temporalesDentro: () => peticion("/temporal/dentro"),
   temporalesSinCerrar: () => peticion("/temporal/sin-cerrar"),
   eliminarTemporal: (id, d) => peticion(`/temporal/${id}/eliminar`, { method: "POST", body: JSON.stringify(d) }),
@@ -273,9 +276,17 @@ export const api = {
   registrarVisita: (datos) =>
     peticion("/garita/visitantes", { method: "POST", body: JSON.stringify(datos) }),
   salidaVisita: (id) => peticion(`/garita/visitantes/${id}/salida`, { method: "POST" }),
+  visitanteConocido: (cedula) =>
+    peticion(`/garita/visitantes/conocido?cedula=${encodeURIComponent(cedula)}`),
+  empresasVisitantes: () => peticion("/garita/visitantes/empresas"),
   buscarAnfitrion: (q) => peticion(`/garita/buscar-anfitrion?q=${encodeURIComponent(q)}`),
   // Cuenta de garita compartida: quién está de turno.
   garitaTurno: () => peticion("/garita/turno"),
+  ingresarGarita: (usuario, contrasena) =>
+    peticion("/auth/garita/ingresar", { method: "POST", body: JSON.stringify({ usuario, contrasena }) }),
+  solicitarAccesoGarita: (d) => peticion("/auth/garita/solicitar-acceso", { method: "POST", body: JSON.stringify(d) }),
+  cambiarContrasenaGarita: (actual, nueva) =>
+    peticion("/auth/garita/contrasena", { method: "POST", body: JSON.stringify({ actual, nueva }) }),
   elegirTurno: (miembro_id) => peticion("/garita/turno", { method: "POST", body: JSON.stringify({ miembro_id }) }),
   nuevoMiembroGarita: (d) => peticion("/garita/miembros", { method: "POST", body: JSON.stringify(d) }),
   terminarTurno: () => peticion("/garita/turno", { method: "DELETE" }),
@@ -414,6 +425,8 @@ export const api = {
   cambiarGuardia: (id, d) =>
     peticion(`/admin/seguridad/guardias/${id}`, { method: "PATCH", body: JSON.stringify(d) }),
   auditoriaGarita: (q) => peticion(`/admin/seguridad/auditoria?${new URLSearchParams(q)}`),
+  decidirSolicitudGarita: (id, aprobar) =>
+    peticion(`/admin/seguridad/solicitudes/${id}`, { method: "POST", body: JSON.stringify({ aprobar }) }),
   agregarMiembroGarita: (cuenta, d) =>
     peticion(`/admin/seguridad/guardias/${cuenta}/miembros`, { method: "POST", body: JSON.stringify(d) }),
   cambiarMiembroGarita: (id, d) =>

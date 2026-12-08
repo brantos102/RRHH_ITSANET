@@ -2013,7 +2013,9 @@ async function cargarSeguridad() {
     <tr class="${g.activo ? "" : "opacity-60"}">
       <td class="px-3 py-2"><p class="font-medium">${esc(g.nombre)}${g.compartida
           ? ` <span class="ml-1 rounded-full bg-cyan-100 px-2 py-0.5 text-[11px] font-medium text-cyan-900">Cuenta compartida</span>` : ""}</p>
-        <p class="text-xs text-slate-500">${esc(g.cedula)} · ${esc(g.email || "sin correo")}</p></td>
+        <p class="text-xs text-slate-500">${esc(g.cedula)} · ${g.usuario
+          ? `usuario <b>${esc(g.usuario)}</b>${g.contrasena_temporal ? " (contraseña temporal)" : ""}`
+          : esc(g.email || "sin correo")}</p></td>
       <td class="px-3 py-2">${esc(g.empresa || "—")}</td>
       <td class="px-3 py-2">${esc(g.sede || g.region)}</td>
       <td class="px-3 py-2 text-xs text-slate-600">${g.ultimo_ingreso ? fechaHora(g.ultimo_ingreso) : "Nunca"}</td>
@@ -2021,12 +2023,25 @@ async function cargarSeguridad() {
       <td class="whitespace-nowrap px-3 py-2 text-right">
         <button data-empresa-de="${esc(g.id)}" data-nombre="${esc(g.nombre)}" data-empresa="${esc(g.empresa || "")}"
                 class="mr-3 text-xs font-medium text-slate-600 hover:underline">Empresa</button>
+        <button data-clave-de="${esc(g.id)}" data-nombre="${esc(g.nombre)}" data-usuario="${esc(g.usuario || "")}"
+                class="mr-3 text-xs font-medium text-slate-600 hover:underline">${g.usuario ? "Contraseña" : "Dar usuario"}</button>
         <button data-guardia="${esc(g.id)}" data-activo="${g.activo ? 1 : 0}" data-nombre="${esc(g.nombre)}"
                 class="text-xs font-medium ${g.activo ? "text-rose-700" : "text-emerald-700"} hover:underline">
           ${g.activo ? "Dar de baja" : "Habilitar otra vez"}</button></td>
     </tr>${filaMiembros(g)}`).join("")
     : `<tr><td colspan="6" class="px-3 py-6 text-center text-sm text-slate-500">Todavía no hay guardias registrados.</td></tr>`;
   $("sg-empresas").innerHTML = d.empresas.map((e) => `<option value="${esc(e)}">`).join("");
+  $("sg-caja-solicitudes").classList.toggle("hidden", !d.solicitudes.length);
+  $("sg-solicitudes").innerHTML = d.solicitudes.map((s) => `
+    <li class="flex flex-wrap items-center gap-3 py-2.5">
+      <div class="min-w-0 flex-1"><p class="font-medium">${esc(s.nombre)}</p>
+        <p class="text-xs text-cyan-900">Cédula ${esc(s.cedula)} · ${esc(s.empresa || "")} · ${esc(s.sede || "")} ·
+          usuario «${esc(s.usuario)}» · pidió el ${fechaHora(s.acceso_solicitado_en)}</p></div>
+      <button data-solicitud="${esc(s.id)}" data-aprobar="1" data-nombre="${esc(s.nombre)}"
+              class="rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700">Aprobar</button>
+      <button data-solicitud="${esc(s.id)}" data-aprobar="0" data-nombre="${esc(s.nombre)}"
+              class="rounded-lg bg-white px-3 py-1.5 text-sm font-medium text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50">Rechazar</button>
+    </li>`).join("");
   $("sg-caja-candidatos").classList.toggle("hidden", !d.candidatos.length);
   $("sg-candidatos").innerHTML = d.candidatos.map((c) => {
     const bloqueo = c.en_tramite ? `${c.en_tramite} solicitud(es) en trámite`
@@ -2080,13 +2095,23 @@ $("sg-alta").addEventListener("submit", async (e) => {
   try {
     const r = await api.altaGuardia({
       cedula: $("sg-cedula").value.replace(/\D/g, ""), nombre: $("sg-nombre").value.trim(),
-      email: $("sg-correo").value.trim(), empresa: $("sg-empresa").value.trim(), region: $("sg-sede").value || "sierra",
+      email: $("sg-correo").value.trim() || null, empresa: $("sg-empresa").value.trim(), region: $("sg-sede").value || "sierra",
+      usuario: $("sg-usuario").value.trim() || null, contrasena: $("sg-contrasena").value || null,
       compartida: $("sg-compartida").checked,
     });
     avisar(r.mensaje);
     e.target.reset();
     await cargarSeguridad();
   } catch (err) { avisar(err.message, true); }
+});
+$("sg-solicitudes").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-solicitud]");
+  if (!b) return;
+  const aprobar = b.dataset.aprobar === "1";
+  if (!confirm(aprobar ? `¿Aprobar el acceso de ${b.dataset.nombre}? Podrá entrar a la garita con su usuario.`
+                       : `¿Rechazar la solicitud de ${b.dataset.nombre}? Se borra.`)) return;
+  try { avisar((await api.decidirSolicitudGarita(b.dataset.solicitud, aprobar)).mensaje); await cargarSeguridad(); }
+  catch (err) { avisar(err.message, true); }
 });
 $("sg-todos").addEventListener("change", (e) => {
   document.querySelectorAll("[data-candidato]:not(:disabled)").forEach((c) => { c.checked = e.target.checked; });
@@ -2127,6 +2152,23 @@ $("sg-guardias").addEventListener("click", async (e) => {
     if (!nombre) return;
     try { avisar((await api.agregarMiembroGarita(ag.dataset.agregarMiembro, { nombre })).mensaje); await cargarSeguridad(); }
     catch (err) { avisar(err.message, true); }
+    return;
+  }
+  const clave = e.target.closest("[data-clave-de]");
+  if (clave) {
+    let usuario = clave.dataset.usuario;
+    if (!usuario) {
+      usuario = (prompt(`Usuario para ${clave.dataset.nombre} (p. ej. nombre.apellido, sin espacios):`) || "").trim();
+      if (!usuario) return;
+    }
+    const nueva = prompt(`Contraseña temporal para ${clave.dataset.nombre} (8 o más, letras y números). `
+                         + "La cambiará en su próximo ingreso y se cerrarán sus sesiones abiertas:");
+    if (!nueva) return;
+    try {
+      avisar((await api.cambiarGuardia(clave.dataset.claveDe, { usuario, nueva_contrasena: nueva,
+                                                                 motivo: "Usuario o contraseña asignados por Talento Humano" })).mensaje);
+      await cargarSeguridad();
+    } catch (err) { avisar(err.message, true); }
     return;
   }
   const emp = e.target.closest("[data-empresa-de]");

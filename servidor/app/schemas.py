@@ -44,7 +44,8 @@ class Perfil(BaseModel):
     id: str
     cedula: str
     nombre: str
-    email: str
+    # Puede faltar: un guardia que entra con usuario y contraseña no necesita correo.
+    email: str | None = None
     rol: str
     cargo: str | None = None
     departamento: str | None = None
@@ -68,3 +69,6 @@ class Sesion(BaseModel):
     perfil: Perfil
     # Dispositivos en que la cédula estaba abierta y se cerraron al entrar.
     sesiones_cerradas: list[str] = []
+    # Guardia que entró con la contraseña temporal que le dio Talento Humano:
+    # tiene que cambiarla antes de seguir.
+    cambiar_contrasena: bool = False

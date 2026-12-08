@@ -51,6 +51,10 @@ class NuevoTemporal(BaseModel):
     # (zona MRZ del reverso, anverso o QR). Va a la bitácora, no a la ficha.
     origen: Literal["manual", "mrz", "anverso", "qr"] = "manual"
     verificada: bool = False
+    # Registrar también su entrada al darlo de alta (lo normal en la garita),
+    # a la hora actual o a la que indique el guardia (HH:MM).
+    registrar_entrada: bool = False
+    hora: str | None = Field(None, max_length=5)
 
     @field_validator("cedula")
     @classmethod
@@ -70,6 +74,8 @@ class CambioTemporal(BaseModel):
 class Movimiento(BaseModel):
     temporal_id: str
     observacion: str | None = Field(None, max_length=300)
+    # Vacío: ahora. «07:40»: la hora que indica el guardia (hoy, no futura).
+    hora: str | None = Field(None, max_length=5)
 
 
 class CierreManual(BaseModel):
@@ -128,7 +134,7 @@ async def registrar_persona(datos: NuevoTemporal, request: Request, usuario: GAR
                  (id, cedula, nombre, labor, proveedor, telefono, observacion)
                values (%(id)s, %(cedula)s, %(nombre)s, %(labor)s, %(proveedor)s,
                        %(telefono)s, %(observacion)s)""",
-            {**datos.model_dump(exclude={"origen", "verificada"}), "id": nuevo},
+            {**datos.model_dump(exclude={"origen", "verificada", "registrar_entrada", "hora"}), "id": nuevo},
         )
         fila = await obtener_uno("select id, nombre from personal_temporal where id = %s", (nuevo,))
     except Exception as exc:  # noqa: BLE001
@@ -139,6 +145,20 @@ async def registrar_persona(datos: NuevoTemporal, request: Request, usuario: GAR
                     entidad_id=str(fila["id"]),
                     detalle={"cedula": datos.cedula, "origen": datos.origen,
                              "verificada": datos.verificada})
+    if datos.registrar_entrada:
+        try:
+            momento = await reglas_temporal.momento_indicado(datos.hora)
+            r = await reglas_temporal.registrar_entrada(str(fila["id"]), usuario["id"], None, _turno(usuario), momento)
+        except Exception as exc:  # noqa: BLE001
+            # El alta quedó; la entrada se marca después con su botón.
+            detalle = getattr(traducir(exc), "detail", None)
+            motivo = detalle.get("mensaje") if isinstance(detalle, dict) else str(detalle or exc)
+            return {"id": str(fila["id"]), "mensaje": f"{fila['nombre']} quedó registrado, pero su entrada no: {motivo}"}
+        await registrar(request, "temporal_entrada", user_id=str(usuario["id"]), cedula=usuario["cedula"],
+                        entidad="jornadas_temporales", entidad_id=r["jornada_id"],
+                        detalle={"nombre": r["nombre"], "hora_indicada": datos.hora})
+        return {"id": str(fila["id"]), "jornada_id": r["jornada_id"],
+                "mensaje": f"{fila['nombre']} quedó registrado y entró a las {r['entrada']:%H:%M}."}
     return {"id": str(fila["id"]), "mensaje": f"{fila['nombre']} quedó registrado."}
 
 
@@ -170,7 +190,8 @@ async def editar_persona(temporal_id: str, cambios: CambioTemporal,
 async def entrada(datos: Movimiento, request: Request, usuario: GARITA) -> dict:
     try:
         r = await reglas_temporal.registrar_entrada(datos.temporal_id, usuario["id"],
-                                                    datos.observacion, _turno(usuario))
+                                                    datos.observacion, _turno(usuario),
+                                                    await reglas_temporal.momento_indicado(datos.hora))
     except Exception as exc:  # noqa: BLE001
         raise traducir(exc) from exc
 
@@ -184,7 +205,8 @@ async def entrada(datos: Movimiento, request: Request, usuario: GARITA) -> dict:
 async def salida(datos: Movimiento, request: Request, usuario: GARITA) -> dict:
     try:
         r = await reglas_temporal.registrar_salida(datos.temporal_id, usuario["id"],
-                                                   datos.observacion, _turno(usuario))
+                                                   datos.observacion, _turno(usuario),
+                                                   await reglas_temporal.momento_indicado(datos.hora))
     except Exception as exc:  # noqa: BLE001
         raise traducir(exc) from exc
 
@@ -212,6 +234,37 @@ async def sin_cerrar(usuario: GARITA) -> list[dict]:
     filas = await obtener_todos("select * from v_jornadas_sin_cerrar")
     return [{**f, "jornada_id": str(f["jornada_id"]),
              "temporal_id": str(f["temporal_id"])} for f in filas]
+
+
+class Deshacer(BaseModel):
+    movimiento: Literal["entrada", "salida"]
+
+
+@router.post("/jornadas/{jornada_id}/deshacer")
+async def deshacer(jornada_id: str, datos: Deshacer, request: Request, usuario: GARITA) -> dict:
+    """«Deshacer» de la garita: la entrada o salida recién marcada por error."""
+    try:
+        r = await reglas_temporal.deshacer(jornada_id, datos.movimiento, usuario["id"],
+                                           usuario["rol"] in ("rrhh", "admin"))
+    except Exception as exc:  # noqa: BLE001
+        raise traducir(exc) from exc
+    await registrar(request, f"temporal_{datos.movimiento}_deshecha", user_id=str(usuario["id"]),
+                    cedula=usuario["cedula"], entidad="jornadas_temporales", entidad_id=jornada_id,
+                    detalle={"nombre": r["nombre"], "entrada": r["entrada"], "salida": r["salida"]})
+    return {"mensaje": f"Se deshizo la {datos.movimiento} de {r['nombre']}."}
+
+
+@router.get("/sugerencias")
+async def sugerencias(usuario: GARITA) -> dict:
+    """Para escribir menos: las empresas que envían gente y para quién trabajan,
+    de las más usadas a las menos."""
+    proveedores = await obtener_todos(
+        """SELECT proveedor AS v FROM personal_temporal WHERE proveedor IS NOT NULL AND proveedor <> ''
+            GROUP BY proveedor ORDER BY COUNT(*) DESC, proveedor LIMIT 40""")
+    labores = await obtener_todos(
+        """SELECT labor AS v FROM personal_temporal WHERE labor IS NOT NULL AND labor <> ''
+            GROUP BY labor ORDER BY COUNT(*) DESC, labor LIMIT 40""")
+    return {"proveedores": [f["v"] for f in proveedores], "labores": [f["v"] for f in labores]}
 
 
 @router.post("/jornadas/{jornada_id}/cerrar")

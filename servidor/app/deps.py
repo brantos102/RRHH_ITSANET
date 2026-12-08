@@ -95,6 +95,7 @@ RUTAS_GARITA = (
     "/auth/cerrar-sesion",
     "/auth/mis-sesiones",
     "/auth/mis-notificaciones",
+    "/auth/garita/contrasena",    # cambiar su contraseña
 )
 
 

@@ -45,6 +45,17 @@ class NuevoVisitante(BaseModel):
     motivo_visita: str = Field(..., min_length=3, max_length=200)
     a_quien_visita: uuid.UUID | None = None
     a_quien_visita_texto: str | None = Field(None, max_length=120)
+    # Para registrar rápido según quién llega: el courier que retira paquetes
+    # (Tramaco, Servientrega…), un cliente, un proveedor, quien viene a
+    # evaluar a la empresa, u otro.
+    tipo_visita: Literal["courier", "cliente", "proveedor", "evaluacion", "otro"] | None = None
+    placa: str | None = Field(None, max_length=12)
+
+    @field_validator("placa")
+    @classmethod
+    def placa_limpia(cls, v: str | None) -> str | None:
+        limpia = "".join(c for c in (v or "").upper() if c.isalnum())
+        return limpia or None
 
     @field_validator("cedula")
     @classmethod
@@ -343,11 +354,11 @@ async def registrar_visitante(datos: NuevoVisitante, request: Request, guardia: 
             await ejecutar(
                 """INSERT INTO visitors
                      (id, cedula, nombre, empresa, telefono, motivo_visita,
-                      a_quien_visita, a_quien_visita_texto, registrado_por)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                (nuevo, datos.cedula, datos.nombre.strip(), datos.empresa, datos.telefono,
+                      a_quien_visita, a_quien_visita_texto, registrado_por, tipo_visita, placa)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (nuevo, datos.cedula, datos.nombre.strip(), (datos.empresa or "").strip() or None, datos.telefono,
                  datos.motivo_visita.strip(), datos.a_quien_visita,
-                 datos.a_quien_visita_texto, guardia["id"]),
+                 datos.a_quien_visita_texto, guardia["id"], datos.tipo_visita, datos.placa),
             )
             visitante = await obtener_uno("SELECT id, nombre, ingreso_en FROM visitors WHERE id = %s",
                                           (nuevo,))
@@ -363,7 +374,8 @@ async def registrar_visitante(datos: NuevoVisitante, request: Request, guardia: 
 
     await registrar(request, "garita_ingreso_visita", user_id=str(guardia["id"]),
                     cedula=guardia["cedula"], entidad="visitors", entidad_id=str(visitante["id"]),
-                    detalle={"visitante": datos.nombre, "cedula": datos.cedula})
+                    detalle={"visitante": datos.nombre, "cedula": datos.cedula, "empresa": datos.empresa,
+                             "tipo": datos.tipo_visita, "placa": datos.placa})
 
     return {"id": str(visitante["id"]), "nombre": visitante["nombre"],
             "ingreso_en": visitante["ingreso_en"],
@@ -375,13 +387,36 @@ async def visitantes_dentro(guardia: Guardia) -> list[dict]:
     return await obtener_todos(
         """
         select v.id, v.cedula, v.nombre, v.empresa, v.motivo_visita, v.telefono,
-               coalesce(u.nombre, v.a_quien_visita_texto) as visita_a, v.ingreso_en
+               coalesce(u.nombre, v.a_quien_visita_texto) as visita_a, v.ingreso_en,
+               v.tipo_visita, v.placa
         from visitors v
         left join users u on u.id = v.a_quien_visita
         where v.salida_en is null
         order by v.ingreso_en desc
         """
     )
+
+
+@router.get("/visitantes/conocido")
+async def visitante_conocido(guardia: Guardia, cedula: str) -> dict:
+    """Quien ya vino antes (el courier de todos los días): sus datos de la
+    última visita, para no volver a escribirlos."""
+    ced = normalizar_cedula(cedula)
+    fila = await obtener_uno(
+        """SELECT nombre, empresa, telefono, tipo_visita, placa, motivo_visita, ingreso_en
+             FROM visitors WHERE cedula = %s ORDER BY ingreso_en DESC LIMIT 1""", (ced,))
+    return {"conocido": bool(fila), **({k: fila[k] for k in fila} if fila else {})}
+
+
+@router.get("/visitantes/empresas")
+async def empresas_frecuentes(guardia: Guardia) -> list[str]:
+    """Las empresas que más vienen (couriers, clientes, proveedores), para
+    elegirlas en vez de escribirlas."""
+    filas = await obtener_todos(
+        """SELECT empresa FROM visitors
+            WHERE empresa IS NOT NULL AND empresa <> '' AND ingreso_en > NOW(6) - INTERVAL 365 DAY
+            GROUP BY empresa ORDER BY COUNT(*) DESC, empresa LIMIT 40""")
+    return [f["empresa"] for f in filas]
 
 
 @router.post("/visitantes/{visitante_id}/salida")

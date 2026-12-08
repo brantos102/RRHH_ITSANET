@@ -19,6 +19,8 @@ if (!sesion.vigente) location.replace("index.html");
 if (!["guardia", "rrhh", "admin"].includes(sesion.perfil?.rol)) location.replace("dashboard.html");
 
 const ES_RRHH = ["rrhh", "admin"].includes(sesion.perfil?.rol);
+// La garita no ve el resumen semanal: la lista ocupa todo el ancho.
+if (!ES_RRHH) $("rejilla-temporal").classList.remove("lg:grid-cols-[1fr_22rem]");
 montarNavegacion($("barra"), { activo: "temporal" });
 
 const estado = { gente: [], jornada: null, sondeo: null, escaneo: null };
@@ -51,10 +53,19 @@ const ESTADO = {
 
 function pintarGente() {
   const aguja = normalizar($("buscar-temporal").value.trim());
-  const visibles = aguja
-    ? estado.gente.filter((p) => normalizar(
-        `${p.nombre} ${p.cedula} ${p.labor || ""} ${p.proveedor || ""}`).includes(aguja))
-    : estado.gente;
+  const filtro = estado.filtro || "todos";
+  document.querySelectorAll("[data-filtro]").forEach((b) => {
+    const n = b.dataset.filtro === "todos" ? estado.gente.length
+      : estado.gente.filter((p) => p.estado_hoy === b.dataset.filtro).length;
+    b.className = `rounded-full px-3 py-1 font-medium ${b.dataset.filtro === filtro
+      ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-700"}`;
+    b.textContent = `${{ todos: "Todos", dentro: "Dentro ahora", sin_registrar: "Por entrar" }[b.dataset.filtro]} (${n})`;
+  });
+  const visibles = estado.gente
+    .filter((p) => filtro === "todos" || p.estado_hoy === filtro)
+    .filter((p) => !aguja || normalizar(
+        `${p.nombre} ${p.cedula} ${p.labor || ""} ${p.proveedor || ""}`).includes(aguja));
+  estado.visibles = visibles;
 
   const dentro = estado.gente.filter((p) => p.estado_hoy === "dentro").length;
   const completos = estado.gente.filter((p) => p.estado_hoy === "completo").length;
@@ -80,6 +91,9 @@ function pintarGente() {
           </div>
           <button type="button" data-borrar="${esc(p.id)}" data-nombre="${esc(p.nombre)}" title="Borrar: se ingresó por error"
                   class="shrink-0 rounded-lg px-2 py-2 text-xs font-medium text-rose-700 hover:bg-rose-50">Borrar</button>
+          ${p.estado_hoy !== "completo" ? `<button type="button" data-hora="${esc(p.id)}" data-accion="${p.estado_hoy}"
+                  data-nombre="${esc(p.nombre)}" title="Registrar con otra hora"
+                  class="shrink-0 rounded-lg px-2 py-2 text-lg hover:bg-slate-100">🕒</button>` : ""}
           <button type="button" data-mover="${esc(p.id)}" data-accion="${p.estado_hoy}"
                   ${p.estado_hoy === "completo" ? "disabled" : ""}
                   class="w-24 shrink-0 rounded-xl px-4 py-2.5 text-sm font-semibold text-white ${tono}">
@@ -94,6 +108,54 @@ function pintarGente() {
     b.addEventListener("click", () => mover(b.dataset.mover, b.dataset.accion)));
   $("lista-temporal").querySelectorAll("[data-borrar]").forEach((b) =>
     b.addEventListener("click", () => borrar(b.dataset.borrar, b.dataset.nombre)));
+  $("lista-temporal").querySelectorAll("[data-hora]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const hora = await pedirHora(`${b.dataset.accion === "dentro" ? "Salida" : "Entrada"} de ${b.dataset.nombre}`);
+      if (hora) mover(b.dataset.hora, b.dataset.accion, hora);
+    }));
+}
+
+/* La hora la pone el sistema; si la persona pasó antes (fila en la hora
+   pico), el guardia indica la hora real. */
+function pedirHora(titulo) {
+  return new Promise((resolver) => {
+    const d = $("modal-hora");
+    $("hora-titulo").textContent = titulo;
+    const ahora = new Date();
+    $("hora-valor").value = `${String(ahora.getHours()).padStart(2, "0")}:${String(ahora.getMinutes()).padStart(2, "0")}`;
+    const alCerrar = () => { d.removeEventListener("close", alCerrar); resolver(d.returnValue === "ok" ? $("hora-valor").value : null); };
+    d.returnValue = "";
+    d.addEventListener("close", alCerrar);
+    d.showModal();
+  });
+}
+$("form-hora").addEventListener("submit", (e) => {
+  e.preventDefault();
+  $("modal-hora").close("ok");
+});
+
+/* Aviso con «Deshacer»: un toque equivocado en la hora pico se corrige al
+   momento (el servidor lo permite unos minutos y solo a quien lo registró). */
+let temporizadorDeshacer;
+function avisarConDeshacer(mensaje, jornada, movimiento) {
+  let caja = document.getElementById("aviso-deshacer");
+  if (!caja) {
+    caja = document.createElement("div");
+    caja.id = "aviso-deshacer";
+    caja.className = "fixed inset-x-0 bottom-4 z-50 flex justify-center px-4";
+    document.body.appendChild(caja);
+  }
+  caja.innerHTML = `<div class="flex max-w-md items-center gap-3 rounded-xl bg-slate-900 px-4 py-3 text-sm text-white shadow-lg">
+      <span class="flex-1">${esc(mensaje)}</span>
+      ${jornada ? `<button class="rounded-lg bg-white/15 px-3 py-1.5 font-semibold hover:bg-white/25">Deshacer</button>` : ""}</div>`;
+  caja.querySelector("button")?.addEventListener("click", async () => {
+    caja.innerHTML = "";
+    try { avisar((await api.deshacerJornada(jornada, movimiento)).mensaje); }
+    catch (err) { avisar(err.message, true); }
+    await cargar();
+  });
+  clearTimeout(temporizadorDeshacer);
+  temporizadorDeshacer = setTimeout(() => { caja.innerHTML = ""; }, 15000);
 }
 
 /* Borrar a quien se ingresó por error (cédula o nombre equivocados, o
@@ -115,13 +177,14 @@ async function borrar(id, nombre) {
   await cargar();
 }
 
-async function mover(id, accionActual) {
+async function mover(id, accionActual, hora = null) {
   const ruta = accionActual === "dentro" ? "salida" : "entrada";
   try {
     const r = ruta === "salida"
-      ? await api.temporalSalida(id)
-      : await api.temporalEntrada(id);
-    avisar(r.mensaje);
+      ? await api.temporalSalida(id, hora)
+      : await api.temporalEntrada(id, hora);
+    avisarConDeshacer(r.mensaje, r.jornada_id, ruta);
+    $("buscar-temporal").value = "";
     await cargar();
   } catch (err) {
     avisar(err.message, true);
@@ -212,6 +275,21 @@ async function cargar() {
 }
 
 $("buscar-temporal").addEventListener("input", pintarGente);
+// Enter en la búsqueda: si queda una sola persona, se marca su entrada o
+// salida. Escribir 4 cifras de la cédula y Enter: listo.
+$("buscar-temporal").addEventListener("keydown", async (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  const solo = estado.visibles || [];
+  if (solo.length !== 1) return avisar(solo.length ? "Hay varias coincidencias: toque el botón de la persona."
+                                                     : "Nadie coincide. Use «+ Registrar».", !solo.length);
+  if (solo[0].estado_hoy === "completo") return avisar(`${solo[0].nombre} ya cumplió su jornada de hoy.`);
+  await mover(solo[0].id, solo[0].estado_hoy);
+});
+document.querySelectorAll("[data-filtro]").forEach((b) => b.addEventListener("click", () => {
+  estado.filtro = b.dataset.filtro;
+  pintarGente();
+}));
 
 /* Dar de alta lo hace la garita —ahí llega la persona y ahí se escanea su
    cédula— o Talento Humano. */
@@ -219,6 +297,13 @@ $("btn-nuevo-temporal").classList.remove("hidden");
 
 function abrirAlta(datos = null) {
   $("form-temporal").reset();
+  const ahora = new Date();
+  $("t-hora").value = `${String(ahora.getHours()).padStart(2, "0")}:${String(ahora.getMinutes()).padStart(2, "0")}`;
+  $("t-hora").dataset.inicial = $("t-hora").value;
+  api.sugerenciasTemporal().then((s) => {
+    $("t-proveedores").innerHTML = s.proveedores.map((v) => `<option value="${esc(v)}">`).join("");
+    $("t-labores").innerHTML = s.labores.map((v) => `<option value="${esc(v)}">`).join("");
+  }).catch(() => {});
   $("t-error").classList.add("hidden");
   estado.escaneo = null;
   $("t-origen").classList.add("hidden");
@@ -281,13 +366,12 @@ escucharLector(async (texto) => {
 async function atenderCedula(datos) {
   await cargar();
   const ya = estado.gente.find((p) => p.cedula === datos.cedula);
-  if (ya) {
-    $("buscar-temporal").value = datos.cedula;
-    pintarGente();
-    avisar(`${ya.nombre} ya está registrado: use su botón para la jornada.`);
-  } else {
-    abrirAlta(datos);
-  }
+  if (!ya) return abrirAlta(datos);
+  // Registrado: la cédula escaneada marca su entrada o su salida al instante.
+  // Es la persona correcta (el documento lo dice); si fue un error, «Deshacer».
+  if (ya.estado_hoy === "completo") return avisar(`${ya.nombre} ya cumplió su jornada de hoy.`);
+  if (!ya.activo) return avisar(`${ya.nombre} está inactivo. Pida a Talento Humano que lo reactive.`, true);
+  await mover(ya.id, ya.estado_hoy);
 }
 
 document.addEventListener("click", (e) => {
@@ -305,9 +389,13 @@ $("form-temporal").addEventListener("submit", async (e) => {
       telefono: $("t-telefono").value.trim() || null,
       origen: estado.escaneo?.fuente || "manual",
       verificada: !!estado.escaneo?.verificada,
+      registrar_entrada: $("t-entra-ya").checked,
+      // La hora solo se manda si el guardia la cambió; si no, la pone el servidor.
+      hora: $("t-entra-ya").checked && $("t-hora").value !== $("t-hora").dataset.inicial ? $("t-hora").value : null,
     });
     $("modal-temporal").close();
-    avisar(r.mensaje);
+    if (r.jornada_id) avisarConDeshacer(r.mensaje, r.jornada_id, "entrada");
+    else avisar(r.mensaje);
     await cargar();
   } catch (err) {
     $("t-error").textContent = err.message;
