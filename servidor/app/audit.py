@@ -25,6 +25,15 @@ def ip_del_cliente(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
+def _con_turno(request: Request, detalle: dict[str, Any] | None) -> dict[str, Any]:
+    """En una cuenta de garita compartida, quién estaba de turno."""
+    detalle = dict(detalle or {})
+    miembro = getattr(request.state, "miembro_garita", None)
+    if miembro and "guardia_de_turno" not in detalle:
+        detalle["guardia_de_turno"] = miembro["nombre"]
+    return detalle
+
+
 async def registrar(
     request: Request,
     accion: str,
@@ -45,6 +54,6 @@ async def registrar(
             "entidad_id": entidad_id,
             "ip": ip_del_cliente(request),
             "user_agent": (request.headers.get("user-agent") or "")[:500],
-            "detalle": json.dumps(detalle or {}, default=str, ensure_ascii=False),
+            "detalle": json.dumps(_con_turno(request, detalle), default=str, ensure_ascii=False),
         },
     )

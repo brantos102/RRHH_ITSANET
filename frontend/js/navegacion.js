@@ -397,6 +397,8 @@ export function montarNavegacion(contenedor, { activo = "panel", contadores = {}
     });
     contenedor.querySelectorAll('a[href="dashboard.html"]').forEach((a) => { a.href = "garita.html"; });
     montarNotificaciones(contenedor);
+    // Cuenta compartida: quién está de turno, y elegirlo si no hay nadie.
+    import("./turno-garita.js").then((m) => m.montarTurno()).catch(() => {});
     return;
   }
   montarBuscadorDePersonas(contenedor);

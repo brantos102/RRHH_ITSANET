@@ -54,6 +54,7 @@ def _limpio(texto: str | None) -> str:
 async def resumen(usuario: TH) -> dict:
     guardias = await obtener_todos(
         """SELECT u.id, u.cedula, u.nombre, u.email, u.empresa_externa AS empresa, u.activo,
+                  u.cuenta_compartida AS compartida,
                   COALESCE(u.region, 'sierra') AS region, g.sede,
                   (SELECT MAX(s.creada_en) FROM sesiones s WHERE s.user_id = u.id) AS ultimo_ingreso,
                   (SELECT COUNT(*) FROM access_logs a WHERE a.guardia_id = u.id
@@ -74,12 +75,27 @@ async def resumen(usuario: TH) -> dict:
               FROM users u
              WHERE u.activo AND u.rol IN ('empleado', 'jefe') AND {_ES_DE_SEGURIDAD}
              ORDER BY u.departamento, u.nombre""")
+    miembros = await obtener_todos(
+        """SELECT m.id, m.cuenta_id, m.nombre, m.cedula, m.activo, m.registrado_desde, m.ultimo_turno_en,
+                  (SELECT COUNT(*) FROM access_logs a WHERE a.miembro_garita_id = m.id
+                     AND a.created_at > NOW(6) - INTERVAL 30 DAY) +
+                  (SELECT COUNT(*) FROM jornadas_temporales j
+                     WHERE (j.miembro_entrada = m.id AND j.entrada_en > NOW(6) - INTERVAL 30 DAY)
+                        OR (j.miembro_salida = m.id AND j.salida_en > NOW(6) - INTERVAL 30 DAY)) AS registros_30d
+             FROM miembros_garita m ORDER BY m.activo DESC, m.nombre""")
+    por_cuenta: dict[str, list] = {}
+    for m in miembros:
+        por_cuenta.setdefault(str(m["cuenta_id"]), []).append(
+            {"id": str(m["id"]), "nombre": m["nombre"], "cedula": m["cedula"], "activo": bool(m["activo"]),
+             "registrado_desde": m["registrado_desde"], "ultimo_turno_en": m["ultimo_turno_en"],
+             "registros_30d": int(m["registros_30d"] or 0)})
     empresas = [f["e"] for f in await obtener_todos(
         """SELECT DISTINCT empresa_externa AS e FROM users
             WHERE empresa_externa IS NOT NULL AND empresa_externa <> '' ORDER BY 1""")]
     return {
-        "guardias": [{**g, "id": str(g["id"]), "activo": bool(g["activo"]),
-                      "registros_30d": int(g["registros_30d"] or 0)} for g in guardias],
+        "guardias": [{**g, "id": str(g["id"]), "activo": bool(g["activo"]), "compartida": bool(g["compartida"]),
+                      "registros_30d": int(g["registros_30d"] or 0),
+                      "miembros": por_cuenta.get(str(g["id"]), [])} for g in guardias],
         "candidatos": [{**c, "id": str(c["id"]), "en_tramite": int(c["en_tramite"]),
                         "a_cargo": int(c["a_cargo"])} for c in candidatos],
         "empresas": empresas,
@@ -93,6 +109,11 @@ class NuevoGuardia(BaseModel):
     email: EmailStr
     empresa: str = Field(..., min_length=2, max_length=120)
     region: str = Field("sierra", max_length=20)
+    # Cuenta de garita compartida: la usan varios guardias, que eligen su
+    # nombre al empezar el turno. «nombre» es el de la garita (p. ej. «Garita
+    # Matriz Quito») y la cédula, la del responsable de la contratista, que es
+    # con la que se entra.
+    compartida: bool = False
 
     @field_validator("cedula")
     @classmethod
@@ -120,14 +141,20 @@ async def alta(datos: NuevoGuardia, request: Request, usuario: TH) -> dict:
     # fecha en que se le habilita la garita, no un dato laboral.
     await ejecutar(
         """INSERT INTO users (id, cedula, nombre, email, rol, cargo, departamento, fecha_ingreso,
-                              region, ciudad, empresa_externa, dias_vacaciones)
+                              region, ciudad, empresa_externa, dias_vacaciones, cuenta_compartida)
            VALUES (%s, %s, %s, %s, 'guardia', %s, %s, CURRENT_DATE(), %s,
-                   (SELECT sede FROM regiones WHERE codigo = %s), %s, 0)""",
-        (nuevo, datos.cedula, _limpio(datos.nombre), str(datos.email), CARGO, AREA,
-         datos.region, datos.region, _limpio(datos.empresa)))
+                   (SELECT sede FROM regiones WHERE codigo = %s), %s, 0, %s)""",
+        (nuevo, datos.cedula, _limpio(datos.nombre), str(datos.email),
+         "Cuenta de garita" if datos.compartida else CARGO, AREA,
+         datos.region, datos.region, _limpio(datos.empresa), datos.compartida))
     await registrar(request, "guardia_creado", user_id=str(usuario["id"]), cedula=usuario["cedula"],
                     entidad="users", entidad_id=str(nuevo),
-                    detalle={"cedula": datos.cedula, "empresa": _limpio(datos.empresa), "region": datos.region})
+                    detalle={"cedula": datos.cedula, "empresa": _limpio(datos.empresa), "region": datos.region,
+                             "compartida": datos.compartida})
+    if datos.compartida:
+        return {"id": str(nuevo), "mensaje": (
+            f"Cuenta «{_limpio(datos.nombre)}» creada. Se entra con la cédula {datos.cedula[-4:].rjust(10, '•')} y "
+            "el código que llega a ese correo; cada guardia elige su nombre al empezar el turno.")}
     return {"id": str(nuevo), "mensaje": f"{_limpio(datos.nombre)} quedó habilitado para la garita. "
                                          "Entra con su cédula y el código que le llega al correo."}
 
@@ -201,6 +228,7 @@ async def convertir(datos: Conversion, request: Request, usuario: TH) -> dict:
 class CambioGuardia(BaseModel):
     empresa: str | None = Field(None, min_length=2, max_length=120)
     activo: bool | None = None
+    compartida: bool | None = None
     motivo: str = Field(..., max_length=300)
 
 
@@ -222,6 +250,9 @@ async def cambiar(user_id: uuid.UUID, datos: CambioGuardia, request: Request, us
     if datos.activo is not None:
         cambios.append("activo = %s")
         valores.append(datos.activo)
+    if datos.compartida is not None:
+        cambios.append("cuenta_compartida = %s")
+        valores.append(datos.compartida)
     if not cambios:
         raise HTTPException(status_code=422, detail={"mensaje": "No indicó ningún cambio."})
     await ejecutar(f"UPDATE users SET {', '.join(cambios)} WHERE id = %s", (*valores, str(user_id)))
@@ -229,15 +260,70 @@ async def cambiar(user_id: uuid.UUID, datos: CambioGuardia, request: Request, us
         await sesiones.cerrar_todas(str(user_id), "talento_humano", str(usuario["id"]))
     await registrar(request, "guardia_modificado", user_id=str(usuario["id"]), cedula=usuario["cedula"],
                     entidad="users", entidad_id=str(user_id),
-                    detalle={"empresa": datos.empresa, "activo": datos.activo, "motivo": motivo})
+                    detalle={"empresa": datos.empresa, "activo": datos.activo, "compartida": datos.compartida,
+                             "motivo": motivo})
     que = ("dado de baja: ya no puede entrar" if datos.activo is False else
            "habilitado otra vez" if datos.activo else "actualizado")
     return {"mensaje": f"{g['nombre']} {que}."}
 
 
+# ------------------------------------------- guardias de una cuenta compartida
+class MiembroTH(BaseModel):
+    nombre: str = Field(..., min_length=5, max_length=120)
+    cedula: str | None = Field(None, max_length=13)
+
+
+@router.post("/admin/seguridad/guardias/{cuenta_id}/miembros", status_code=201)
+async def agregar_miembro(cuenta_id: uuid.UUID, datos: MiembroTH, request: Request, usuario: TH) -> dict:
+    """Talento Humano también puede dejar cargados a los guardias de una cuenta compartida."""
+    cuenta = await obtener_uno("SELECT id, nombre FROM users WHERE id = %s AND rol = 'guardia' AND cuenta_compartida",
+                               (str(cuenta_id),))
+    if cuenta is None:
+        raise HTTPException(status_code=404, detail={"mensaje": "No es una cuenta de garita compartida."})
+    nombre = " ".join(p.capitalize() for p in _limpio(datos.nombre).split(" "))
+    cedula = normalizar_cedula(datos.cedula) if datos.cedula else None
+    if cedula and not es_cedula_valida(cedula):
+        raise HTTPException(status_code=422, detail={"mensaje": "Esa cédula no es válida."})
+    if await obtener_uno("SELECT 1 AS x FROM miembros_garita WHERE cuenta_id = %s AND (nombre = %s OR cedula = %s)",
+                         (str(cuenta_id), nombre, cedula)):
+        raise HTTPException(status_code=409, detail={"mensaje": "Ya está en la lista de esa garita."})
+    nuevo = nuevo_id()
+    await ejecutar("""INSERT INTO miembros_garita (id, cuenta_id, nombre, cedula, registrado_desde)
+                      VALUES (%s, %s, %s, %s, 'talento_humano')""", (nuevo, str(cuenta_id), nombre, cedula))
+    await registrar(request, "garita_miembro_registrado", user_id=str(usuario["id"]), cedula=usuario["cedula"],
+                    entidad="miembros_garita", entidad_id=str(nuevo),
+                    detalle={"cuenta": cuenta["nombre"], "nombre": nombre, "cedula": cedula})
+    return {"id": str(nuevo), "mensaje": f"{nombre} ya aparece en la lista de «{cuenta['nombre']}»."}
+
+
+class CambioMiembro(BaseModel):
+    activo: bool
+    motivo: str = Field(..., max_length=300)
+
+
+@router.patch("/admin/seguridad/miembros/{miembro_id}")
+async def cambiar_miembro(miembro_id: uuid.UUID, datos: CambioMiembro, request: Request, usuario: TH) -> dict:
+    """Dar de baja a un guardia que ya no trabaja en la garita (o volver a
+    habilitarlo). Lo que registró se conserva a su nombre."""
+    motivo = _limpio(datos.motivo)
+    if len(motivo) < 5:
+        raise HTTPException(status_code=422, detail={"mensaje": "Indique el motivo: queda en la bitácora."})
+    m = await obtener_uno("SELECT id, nombre FROM miembros_garita WHERE id = %s", (str(miembro_id),))
+    if m is None:
+        raise HTTPException(status_code=404, detail={"mensaje": "Ese guardia no existe."})
+    await ejecutar("UPDATE miembros_garita SET activo = %s WHERE id = %s", (datos.activo, str(miembro_id)))
+    if not datos.activo:
+        # Si está de turno ahora, deja de estarlo: la tableta pedirá elegir otro.
+        await ejecutar("UPDATE sesiones SET miembro_garita_id = NULL WHERE miembro_garita_id = %s", (str(miembro_id),))
+    await registrar(request, "garita_miembro_modificado", user_id=str(usuario["id"]), cedula=usuario["cedula"],
+                    entidad="miembros_garita", entidad_id=str(miembro_id),
+                    detalle={"nombre": m["nombre"], "activo": datos.activo, "motivo": motivo})
+    return {"mensaje": f"{m['nombre']} {'habilitado otra vez' if datos.activo else 'dado de baja de la garita'}."}
+
+
 # ---------------------------------------------------------------- auditoría
 _EVENTOS = """
-SELECT a.created_at AS cuando, a.guardia_id AS responsable_id,
+SELECT a.created_at AS cuando, a.guardia_id AS responsable_id, a.miembro_garita_id AS miembro_id,
        CASE a.tipo_acceso
          WHEN 'salida_empleado' THEN 'Salida autorizada por permiso'
          WHEN 'retorno_empleado' THEN 'Retorno registrado'
@@ -253,12 +339,12 @@ SELECT a.created_at AS cuando, a.guardia_id AS responsable_id,
   LEFT JOIN requests r ON r.id = a.request_id
  WHERE a.guardia_id IS NOT NULL AND DATE(a.created_at) BETWEEN %(desde)s AND %(hasta)s
 UNION ALL
-SELECT j.entrada_en, j.registro_entrada, 'Entrada de personal temporal', 'temporal',
+SELECT j.entrada_en, j.registro_entrada, j.miembro_entrada, 'Entrada de personal temporal', 'temporal',
        t.nombre, NULL, t.proveedor
   FROM jornadas_temporales j JOIN personal_temporal t ON t.id = j.temporal_id
  WHERE j.registro_entrada IS NOT NULL AND DATE(j.entrada_en) BETWEEN %(desde)s AND %(hasta)s
 UNION ALL
-SELECT j.salida_en, j.registro_salida, 'Salida de personal temporal', 'temporal',
+SELECT j.salida_en, j.registro_salida, j.miembro_salida, 'Salida de personal temporal', 'temporal',
        t.nombre, NULL, t.proveedor
   FROM jornadas_temporales j JOIN personal_temporal t ON t.id = j.temporal_id
  WHERE j.registro_salida IS NOT NULL AND j.salida_en IS NOT NULL
@@ -274,15 +360,16 @@ async def _auditoria(desde: dt.date, hasta: dt.date, guardia: str | None) -> dic
     filas = await obtener_todos(
         f"""SELECT x.cuando, x.accion, x.de_quien, x.persona, x.folio, x.observacion,
                    q.id AS responsable_id, q.nombre AS responsable, q.rol AS responsable_rol,
-                   q.empresa_externa AS empresa
+                   q.empresa_externa AS empresa, m.nombre AS de_turno
               FROM ({_EVENTOS}) x JOIN users q ON q.id = x.responsable_id
+              LEFT JOIN miembros_garita m ON m.id = x.miembro_id
              WHERE (%(guardia)s IS NULL OR q.id = %(guardia)s)
              ORDER BY x.cuando DESC LIMIT 5000""",
         {"desde": desde, "hasta": hasta, "guardia": guardia})
     resumen: dict[str, dict] = {}
     for f in filas:
-        r = resumen.setdefault(str(f["responsable_id"]), {
-            "responsable": f["responsable"], "empresa": f["empresa"] or "",
+        r = resumen.setdefault(f"{f['responsable_id']}|{f['de_turno'] or ''}", {
+            "responsable": f["responsable"], "de_turno": f["de_turno"], "empresa": f["empresa"] or "",
             "rol": "Guardia" if f["responsable_rol"] == "guardia" else "Talento Humano / administración",
             "salidas": 0, "negadas": 0, "retornos": 0, "visitas": 0, "temporal_entradas": 0, "temporal_salidas": 0})
         clave = {"Salida autorizada por permiso": "salidas", "Salida negada": "negadas",
@@ -295,7 +382,7 @@ async def _auditoria(desde: dt.date, hasta: dt.date, guardia: str | None) -> dic
         """SELECT COUNT(*) AS n FROM jornadas_temporales
             WHERE salida_en IS NULL AND fecha BETWEEN %s AND %s AND fecha < CURRENT_DATE()""", (desde, hasta))
     return {"desde": desde, "hasta": hasta, "eventos": filas, "total": len(filas),
-            "resumen": sorted(resumen.values(), key=lambda r: r["responsable"]),
+            "resumen": sorted(resumen.values(), key=lambda r: (r["responsable"], r["de_turno"] or "")),
             "jornadas_sin_cerrar": int(sin_cerrar["n"] or 0)}
 
 
@@ -329,7 +416,8 @@ async def auditoria_archivo(formato: Literal["xlsx", "pdf", "csv"], request: Req
         filtros.append(("Responsable", datos["eventos"][0]["responsable"]))
     return entregar(Informe(
         titulo="Registro de garita",
-        columnas=[("cuando", "Fecha y hora"), ("responsable", "Registró"), ("empresa", "Empresa"),
+        columnas=[("cuando", "Fecha y hora"), ("responsable", "Cuenta"), ("de_turno", "Guardia de turno"),
+                  ("empresa", "Empresa"),
                   ("accion", "Acción"), ("persona", "Persona"), ("folio", "Permiso Nº"),
                   ("observacion", "Observación / proveedor")],
         filas=datos["eventos"],

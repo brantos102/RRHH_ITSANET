@@ -28,6 +28,7 @@ from ..cedula import normalizar_cedula
 from ..db import booleanos, ejecutar, lista, nuevo_id, obtener_todos, obtener_uno, para_json
 from ..exportar import Informe, entregar
 from ..deps import exigir_rol
+from ..deps import turno_de as _turno
 from ..errores import traducir
 from ..reglas import temporal as reglas_temporal
 
@@ -169,7 +170,7 @@ async def editar_persona(temporal_id: str, cambios: CambioTemporal,
 async def entrada(datos: Movimiento, request: Request, usuario: GARITA) -> dict:
     try:
         r = await reglas_temporal.registrar_entrada(datos.temporal_id, usuario["id"],
-                                                    datos.observacion)
+                                                    datos.observacion, _turno(usuario))
     except Exception as exc:  # noqa: BLE001
         raise traducir(exc) from exc
 
@@ -183,7 +184,7 @@ async def entrada(datos: Movimiento, request: Request, usuario: GARITA) -> dict:
 async def salida(datos: Movimiento, request: Request, usuario: GARITA) -> dict:
     try:
         r = await reglas_temporal.registrar_salida(datos.temporal_id, usuario["id"],
-                                                   datos.observacion)
+                                                   datos.observacion, _turno(usuario))
     except Exception as exc:  # noqa: BLE001
         raise traducir(exc) from exc
 
@@ -428,3 +429,57 @@ async def descargar_informe(
               + (f" ATENCIÓN: {datos['jornadas_sin_cerrar']} jornada(s) sin salida "
                  "registrada no están contadas." if datos["jornadas_sin_cerrar"] else "")),
     ), formato)
+
+
+# ------------------------------------------------------ borrar por error
+class Borrado(BaseModel):
+    motivo: str = Field(..., max_length=300)
+    # Para Talento Humano: borrar aunque tenga jornadas de días anteriores.
+    confirmar_jornadas: bool = False
+
+
+@router.post("/{temporal_id}/eliminar")
+async def eliminar_persona(temporal_id: str, datos: Borrado, request: Request, usuario: GARITA) -> dict:
+    """Borrar a alguien ingresado por error: una cédula mal escrita, un nombre
+    equivocado, una persona registrada dos veces.
+
+    La garita solo puede borrar lo que ella misma registró HOY y que no tiene
+    jornadas de días anteriores: así se corrige un error al momento sin poder
+    tocar horas ya trabajadas, que son las que se pagan. Talento Humano puede
+    borrar siempre, pero si hay jornadas de otros días tiene que confirmarlo.
+    Lo borrado queda copiado en la bitácora: quién, cuándo, por qué y qué
+    jornadas tenía."""
+    motivo = " ".join((datos.motivo or "").split())
+    if len(motivo) < 5:
+        raise HTTPException(status_code=422, detail={"mensaje": "Indique el motivo (queda en la bitácora)."})
+    persona = await obtener_uno("SELECT * FROM personal_temporal WHERE id = %s", (temporal_id,))
+    if persona is None:
+        raise HTTPException(status_code=404, detail={"mensaje": "Esa persona ya no está registrada."})
+    jornadas = await obtener_todos(
+        """SELECT fecha, entrada_en, salida_en, horas FROM jornadas_temporales
+            WHERE temporal_id = %s ORDER BY fecha""", (temporal_id,))
+    hoy = (await obtener_uno("SELECT CURRENT_DATE() AS d"))["d"]
+    anteriores = [j for j in jornadas if j["fecha"] < hoy]
+    es_th = usuario["rol"] in ("rrhh", "admin")
+    if not es_th:
+        suyo = await obtener_uno(
+            """SELECT 1 AS x FROM audit_logs WHERE accion = 'temporal_registrado' AND entidad_id = %s
+                  AND user_id = %s AND DATE(created_at) = CURRENT_DATE() LIMIT 1""",
+            (temporal_id, str(usuario["id"])))
+        if not suyo or anteriores:
+            raise HTTPException(status_code=403, detail={"mensaje": (
+                "La garita solo puede borrar a quien registró hoy por error. Para corregir registros "
+                "de otros días, pídaselo a Talento Humano.")})
+    elif anteriores and not datos.confirmar_jornadas:
+        raise HTTPException(status_code=409, detail={
+            "mensaje": f"{persona['nombre']} tiene {len(anteriores)} jornada(s) de otros días. Si la borra, "
+                       "esas horas desaparecen del informe para Finanzas. Confirme para borrarla igual.",
+            "codigo": "tiene_jornadas", "jornadas": len(anteriores)})
+    await ejecutar("DELETE FROM personal_temporal WHERE id = %s", (temporal_id,))   # sus jornadas, en cascada
+    await registrar(request, "temporal_eliminado", user_id=str(usuario["id"]), cedula=usuario["cedula"],
+                    entidad="personal_temporal", entidad_id=temporal_id,
+                    detalle={"motivo": motivo,
+                             "persona": {k: persona[k] for k in ("cedula", "nombre", "labor", "proveedor",
+                                                                 "telefono", "created_at")},
+                             "jornadas": jornadas})
+    return {"mensaje": f"{persona['nombre']} fue borrado. Queda constancia en la bitácora."}

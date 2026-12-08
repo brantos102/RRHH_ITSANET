@@ -18,6 +18,7 @@ from ..audit import ip_del_cliente, registrar
 from ..cedula import es_cedula_valida, normalizar_cedula
 from ..db import ejecutar, nuevo_id, obtener_todos, obtener_uno, para_json, transaccion
 from ..deps import exigir_rol
+from ..deps import turno_de as _turno
 from ..errores import traducir
 
 log = logging.getLogger("rrhh.garita")
@@ -141,7 +142,7 @@ async def validar_qr(lectura: LecturaQR, request: Request, guardia: Guardia) -> 
         from ..reglas import garita as reglas_garita
         r = para_json(await reglas_garita.registrar_retorno(
             solicitud["id"], guardia["id"], ip_del_cliente(request),
-            (request.headers.get("user-agent") or "")[:500]))
+            (request.headers.get("user-agent") or "")[:500], miembro_id=_turno(guardia)))
         await registrar(request, "garita_retorno_registrado", user_id=str(guardia["id"]),
                         cedula=guardia["cedula"], entidad="requests",
                         entidad_id=str(solicitud["id"]),
@@ -174,9 +175,10 @@ async def validar_qr(lectura: LecturaQR, request: Request, guardia: Guardia) -> 
         )
         await ejecutar(
             """INSERT INTO access_logs
-                 (user_id, cedula, request_id, tipo_acceso, autorizado, guardia_id, ip, user_agent)
-               VALUES (%s, %s, %s, 'salida_empleado', TRUE, %s, %s, %s)""",
-            (solicitud["user_id"], solicitud["cedula"], solicitud["id"], guardia["id"],
+                 (user_id, cedula, request_id, tipo_acceso, autorizado, guardia_id, miembro_garita_id,
+                  ip, user_agent)
+               VALUES (%s, %s, %s, 'salida_empleado', TRUE, %s, %s, %s, %s)""",
+            (solicitud["user_id"], solicitud["cedula"], solicitud["id"], guardia["id"], _turno(guardia),
              ip_del_cliente(request), (request.headers.get("user-agent") or "")[:500]),
         )
 
@@ -222,12 +224,12 @@ async def _registrar_acceso(request: Request, guardia: dict, *, autorizado: bool
         """
         insert into access_logs
             (user_id, cedula, request_id, tipo_acceso, autorizado, observacion,
-             guardia_id, ip, user_agent)
-        values (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+             guardia_id, miembro_garita_id, ip, user_agent)
+        values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (user_id, cedula, request_id,
          "salida_empleado" if autorizado else "acceso_denegado",
-         autorizado, observacion, guardia["id"],
+         autorizado, observacion, guardia["id"], _turno(guardia),
          ip_del_cliente(request), (request.headers.get("user-agent") or "")[:500]),
     )
 
@@ -332,9 +334,9 @@ async def registrar_visitante(datos: NuevoVisitante, request: Request, guardia: 
                                           (nuevo,))
             await ejecutar(
                 """INSERT INTO access_logs
-                     (visitor_id, cedula, tipo_acceso, autorizado, guardia_id, ip, user_agent)
-                   VALUES (%s, %s, 'ingreso_visita', TRUE, %s, %s, %s)""",
-                (visitante["id"], datos.cedula, guardia["id"],
+                     (visitor_id, cedula, tipo_acceso, autorizado, guardia_id, miembro_garita_id, ip, user_agent)
+                   VALUES (%s, %s, 'ingreso_visita', TRUE, %s, %s, %s, %s)""",
+                (visitante["id"], datos.cedula, guardia["id"], _turno(guardia),
                  ip_del_cliente(request), (request.headers.get("user-agent") or "")[:500]),
             )
     except Exception as exc:  # noqa: BLE001
@@ -380,9 +382,9 @@ async def registrar_salida(visitante_id: uuid.UUID, request: Request, guardia: G
             )
         await ejecutar(
             """INSERT INTO access_logs
-                 (visitor_id, cedula, tipo_acceso, autorizado, guardia_id, ip, user_agent)
-               VALUES (%s, %s, 'salida_visita', TRUE, %s, %s, %s)""",
-            (visitante["id"], visitante["cedula"], guardia["id"],
+                 (visitor_id, cedula, tipo_acceso, autorizado, guardia_id, miembro_garita_id, ip, user_agent)
+               VALUES (%s, %s, 'salida_visita', TRUE, %s, %s, %s, %s)""",
+            (visitante["id"], visitante["cedula"], guardia["id"], _turno(guardia),
              ip_del_cliente(request), (request.headers.get("user-agent") or "")[:500]),
         )
 
@@ -406,3 +408,104 @@ async def buscar_anfitrion(guardia: Guardia, q: str = "") -> list[dict]:
            order by nombre limit 15""",
         {"q": f"%{q.strip()}%", "c": f"{normalizar_cedula(q)}%"},
     )
+
+
+# ------------------------------------------------------- guardia de turno
+# Una cuenta de garita compartida la usan varios guardias que rotan. Cada uno,
+# al empezar su turno, elige su nombre (o se registra una vez, la primera) y
+# desde ahí todo lo que registra la garita queda también a su nombre. El
+# turno vive en la sesión: al cerrar sesión, o al pulsar «Terminar mi turno»,
+# hay que volver a elegir.
+
+class EleccionTurno(BaseModel):
+    miembro_id: uuid.UUID
+
+
+class NuevoMiembro(BaseModel):
+    nombre: str = Field(..., min_length=5, max_length=120)
+    cedula: str | None = Field(None, max_length=13)
+
+
+def _nombre_propio(texto: str) -> str:
+    return " ".join(p.capitalize() for p in " ".join((texto or "").split()).split(" "))
+
+
+async def _miembros(cuenta_id: str) -> list[dict]:
+    filas = await obtener_todos(
+        """SELECT id, nombre, ultimo_turno_en FROM miembros_garita
+            WHERE cuenta_id = %s AND activo ORDER BY ultimo_turno_en IS NULL, ultimo_turno_en DESC, nombre""",
+        (cuenta_id,))
+    return [{**f, "id": str(f["id"])} for f in filas]
+
+
+@router.get("/turno")
+async def turno(guardia: Guardia) -> dict:
+    if not guardia.get("cuenta_compartida"):
+        return {"compartida": False, "miembro": None, "miembros": []}
+    return {"compartida": True, "cuenta": guardia["nombre"], "miembro": guardia.get("miembro"),
+            "miembros": await _miembros(str(guardia["id"]))}
+
+
+async def _empezar_turno(request: Request, guardia: dict, miembro: dict) -> dict:
+    await ejecutar("UPDATE sesiones SET miembro_garita_id = %s WHERE id = %s AND user_id = %s",
+                   (miembro["id"], guardia.get("sid"), str(guardia["id"])))
+    await ejecutar("UPDATE miembros_garita SET ultimo_turno_en = NOW(6) WHERE id = %s", (miembro["id"],))
+    request.state.miembro_garita = {"id": str(miembro["id"]), "nombre": miembro["nombre"]}
+    await registrar(request, "garita_turno_iniciado", user_id=str(guardia["id"]), cedula=guardia["cedula"],
+                    entidad="miembros_garita", entidad_id=str(miembro["id"]),
+                    detalle={"guardia_de_turno": miembro["nombre"]})
+    return {"miembro": {"id": str(miembro["id"]), "nombre": miembro["nombre"]},
+            "mensaje": f"Turno de {miembro['nombre']}. Lo que registre queda a su nombre."}
+
+
+@router.post("/turno")
+async def elegir_turno(datos: EleccionTurno, request: Request, guardia: Guardia) -> dict:
+    if not guardia.get("cuenta_compartida"):
+        raise HTTPException(status_code=409, detail={"mensaje": "Esta cuenta es personal: no hay turnos que elegir."})
+    miembro = await obtener_uno(
+        "SELECT id, nombre FROM miembros_garita WHERE id = %s AND cuenta_id = %s AND activo",
+        (str(datos.miembro_id), str(guardia["id"])))
+    if miembro is None:
+        raise HTTPException(status_code=404, detail={"mensaje": "Ese guardia no está en la lista de esta garita."})
+    return await _empezar_turno(request, guardia, miembro)
+
+
+@router.post("/miembros", status_code=status.HTTP_201_CREATED)
+async def nuevo_miembro(datos: NuevoMiembro, request: Request, guardia: Guardia) -> dict:
+    """La primera vez: el guardia escribe su nombre (y, si quiere, su cédula).
+    Las siguientes veces solo lo elige de la lista."""
+    if not guardia.get("cuenta_compartida"):
+        raise HTTPException(status_code=409, detail={"mensaje": "Esta cuenta es personal: no hay turnos que elegir."})
+    nombre = _nombre_propio(datos.nombre)
+    if len(nombre.split(" ")) < 2:
+        raise HTTPException(status_code=422, detail={"mensaje": "Escriba nombre y apellido."})
+    cedula = normalizar_cedula(datos.cedula) if datos.cedula else None
+    if cedula and not es_cedula_valida(cedula):
+        raise HTTPException(status_code=422, detail={"mensaje": "Esa cédula no es válida. Revísela o déjela vacía."})
+    ya = await obtener_uno(
+        "SELECT id, nombre, activo FROM miembros_garita WHERE cuenta_id = %s AND (nombre = %s OR cedula = %s)",
+        (str(guardia["id"]), nombre, cedula))
+    if ya:
+        if not ya["activo"]:
+            raise HTTPException(status_code=409, detail={
+                "mensaje": f"{ya['nombre']} fue dado de baja en esta garita. Pida a Talento Humano que lo habilite."})
+        raise HTTPException(status_code=409, detail={
+            "mensaje": f"{ya['nombre']} ya está en la lista: elíjalo ahí."})
+    nuevo = nuevo_id()
+    await ejecutar(
+        "INSERT INTO miembros_garita (id, cuenta_id, nombre, cedula, registrado_desde) VALUES (%s, %s, %s, %s, 'garita')",
+        (nuevo, str(guardia["id"]), nombre, cedula))
+    await registrar(request, "garita_miembro_registrado", user_id=str(guardia["id"]), cedula=guardia["cedula"],
+                    entidad="miembros_garita", entidad_id=str(nuevo), detalle={"nombre": nombre, "cedula": cedula})
+    return await _empezar_turno(request, guardia, {"id": nuevo, "nombre": nombre})
+
+
+@router.delete("/turno")
+async def terminar_turno(request: Request, guardia: Guardia) -> dict:
+    """Al entregar la garita: el siguiente guardia elige su nombre."""
+    if guardia.get("miembro"):
+        await registrar(request, "garita_turno_terminado", user_id=str(guardia["id"]), cedula=guardia["cedula"],
+                        entidad="miembros_garita", entidad_id=guardia["miembro"]["id"])
+    await ejecutar("UPDATE sesiones SET miembro_garita_id = NULL WHERE id = %s AND user_id = %s",
+                   (guardia.get("sid"), str(guardia["id"])))
+    return {"mensaje": "Turno terminado. El siguiente guardia elige su nombre para empezar."}

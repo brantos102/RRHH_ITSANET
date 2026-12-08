@@ -16,6 +16,7 @@
    Uso:  const datos = await escanearCedula();   // null si se cancela
          datos → { cedula, nombre, nacionalidad, fuente, verificada } */
 import { interpretarTexto, leerQR, nombreCompleto } from "./cedula.js";
+import { abrirCamara as abrirCamaraEquipo, crearLectorQR } from "./camara.js";
 
 const BASE = "vendor/tesseract";
 let ocr = null;          // el «worker» de tesseract, mientras el diálogo está abierto
@@ -39,14 +40,20 @@ function crearDialogo() {
     </div>
     <div class="space-y-3 px-5 py-4">
       <p class="text-sm text-slate-600">
-        Enfoque el <strong>reverso</strong> de la cédula, con las tres líneas de letras y
-        «&lt;&lt;&lt;» de abajo bien nítidas y sin reflejos. Si no tiene esas líneas,
-        sirve el anverso.
+        Ponga el <strong>reverso</strong> de la cédula de modo que las tres líneas con
+        «&lt;&lt;&lt;» queden dentro del recuadro. Se lee sola en cuanto están nítidas: no hace
+        falta pulsar nada. Si no tiene esas líneas, use «Leer ahora» con el anverso.
       </p>
       <div data-esc-camara class="relative hidden overflow-hidden rounded-xl bg-black">
         <video data-esc-video playsinline muted class="aspect-[4/3] w-full object-cover"></video>
         <div class="pointer-events-none absolute inset-x-4 bottom-4 h-1/3 rounded-lg border-2
                     border-dashed border-white/70"></div>
+        <p data-esc-auto class="absolute inset-x-0 top-0 bg-black/50 px-3 py-1.5 text-center text-xs text-white">
+          Buscando las líneas de abajo…</p>
+      </div>
+      <div data-esc-controles class="hidden flex-wrap gap-2">
+        <button type="button" data-esc-linterna class="hidden flex-1 rounded-xl bg-slate-100 px-3 py-2 text-sm font-medium hover:bg-slate-200">🔦 Linterna</button>
+        <button type="button" data-esc-cambiar class="hidden flex-1 rounded-xl bg-slate-100 px-3 py-2 text-sm font-medium hover:bg-slate-200">🔄 Cambiar cámara</button>
       </div>
       <div class="flex flex-wrap gap-2">
         <button type="button" data-esc-leer
@@ -89,21 +96,27 @@ function cargarScript(src) {
   });
 }
 
+let preparando = null;   // una sola carga aunque se pida dos veces a la vez
+
 async function prepararOCR() {
   if (ocr) return ocr;
-  await cargarScript(`${BASE}/tesseract.min.js`);
-  // Todo desde el propio servidor: sin CDN, sin internet.
-  ocr = await window.Tesseract.createWorker("eng", 1, {
-    workerPath: `${BASE}/worker.min.js`,
-    corePath: `${BASE}/tesseract-core-lstm.wasm.js`,
-    langPath: BASE,
-    workerBlobURL: false,
-    gzip: true,
-  });
-  return ocr;
+  preparando ??= (async () => {
+    await cargarScript(`${BASE}/tesseract.min.js`);
+    // Todo desde el propio servidor: sin CDN, sin internet.
+    ocr = await window.Tesseract.createWorker("eng", 1, {
+      workerPath: `${BASE}/worker.min.js`,
+      corePath: `${BASE}/tesseract-core-lstm.wasm.js`,
+      langPath: BASE,
+      workerBlobURL: false,
+      gzip: true,
+    });
+    return ocr;
+  })().finally(() => { preparando = null; });
+  return preparando;
 }
 
 async function cerrarOCR() {
+  await preparando?.catch(() => {});
   const w = ocr;
   ocr = null;
   try { await w?.terminate(); } catch { /* ya estaba cerrado */ }
@@ -139,7 +152,7 @@ const MRZ_LETRAS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<";
 
 async function reconocer(lienzo) {
   const w = await prepararOCR();
-  await w.setParameters({ tessedit_char_whitelist: "" });
+  await w.setParameters({ tessedit_char_whitelist: "", tessedit_pageseg_mode: "3" });
   const general = (await w.recognize(lienzo)).data.text;
   let datos = interpretarTexto(general);
   if (datos?.verificada) return datos;
@@ -165,8 +178,43 @@ async function reconocer(lienzo) {
 
 /* ------------------------------------------------------- QR del reverso */
 
-const detectorQR = () =>
-  ("BarcodeDetector" in window) ? new window.BarcodeDetector({ formats: ["qr_code"] }) : null;
+/* La zona de las tres líneas (MRZ), tal como se ve en el recuadro de la
+   pantalla. El video se muestra recortado a 4:3 (object-cover), así que se
+   calcula sobre lo visible y no sobre el fotograma entero. */
+function recorteMRZ(video) {
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w || !h) return null;
+  let vw = w, vh = h;
+  if (w / h > 4 / 3) vw = h * 4 / 3; else vh = w * 3 / 4;
+  const x0 = (w - vw) / 2, y0 = (h - vh) / 2;
+  const sx = x0 + vw * 0.02, sy = y0 + vh * 0.6, sw = vw * 0.96, sh = vh * 0.38;
+  const escala = Math.min(2.5, 1600 / sw);
+  const lienzo = document.createElement("canvas");
+  lienzo.width = Math.round(sw * escala);
+  lienzo.height = Math.round(sh * escala);
+  const ctx = lienzo.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, lienzo.width, lienzo.height);
+  const img = ctx.getImageData(0, 0, lienzo.width, lienzo.height);
+  const p = img.data;
+  // Gris y contraste fuerte: la MRZ es tinta negra sobre fondo con dibujos.
+  for (let i = 0; i < p.length; i += 4) {
+    const gris = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
+    const v = Math.max(0, Math.min(255, (gris - 128) * 1.9 + 128));
+    p[i] = p[i + 1] = p[i + 2] = v;
+  }
+  ctx.putImageData(img, 0, 0);
+  return lienzo;
+}
+
+async function leerSoloMRZ(lienzo) {
+  const w = await prepararOCR();
+  await w.setParameters({ tessedit_char_whitelist: MRZ_LETRAS, tessedit_pageseg_mode: "6" });
+  try {
+    return interpretarTexto((await w.recognize(lienzo)).data.text);
+  } finally {
+    await w.setParameters({ tessedit_char_whitelist: "", tessedit_pageseg_mode: "3" });
+  }
+}
 
 /* ---------------------------------------------------------- principal */
 
@@ -174,7 +222,7 @@ export function escanearCedula() {
   const d = document.getElementById("modal-escaner") || crearDialogo();
   const q = (sel) => d.querySelector(sel);
   const video = q("[data-esc-video]");
-  const estado = { flujo: null, sondeo: null, datos: null, qr: null, ocupado: false };
+  const estado = { camara: null, lectorQR: null, sondeo: null, auto: false, datos: null, qr: null, ocupado: false };
 
   const mostrarEstado = (texto, tono = "bg-slate-50 text-slate-700") => {
     const el = q("[data-esc-estado]");
@@ -225,10 +273,17 @@ export function escanearCedula() {
   };
 
   const detenerCamara = () => {
+    estado.auto = false;
     clearInterval(estado.sondeo);
-    estado.flujo?.getTracks().forEach((t) => t.stop());
-    estado.flujo = null;
+    estado.camara?.detener();
+    estado.camara = null;
+    estado.lectorQR?.liberar();
+    estado.lectorQR = null;
     video.srcObject = null;
+    // Leída (o cerrada), la cámara apagada no ocupa la pantalla.
+    q("[data-esc-camara]")?.classList.add("hidden");
+    q("[data-esc-controles]")?.classList.replace("flex", "hidden");
+    q("[data-esc-leer]")?.classList.add("hidden");
   };
 
   async function leer(origen, ancho, alto) {
@@ -239,10 +294,11 @@ export function escanearCedula() {
     try {
       mostrarEstado("Leyendo… la primera vez tarda unos segundos.");
       lienzo = prepararImagen(origen, ancho, alto);
-      const detector = detectorQR();
-      if (detector && !estado.qr) {
-        const codigos = await detector.detect(lienzo).catch(() => []);
-        if (codigos.length) { estado.qr = leerQR(codigos[0].rawValue); pintarQR(); }
+      if (!estado.qr) {
+        const lector = estado.lectorQR || await crearLectorQR().catch(() => null);
+        const texto = await lector?.lee(lienzo, lienzo.width, lienzo.height, { recorte: 1 }).catch(() => null);
+        if (!estado.lectorQR) lector?.liberar();
+        if (texto) { estado.qr = leerQR(texto); pintarQR(); }
       }
       const datos = await reconocer(lienzo);
       if (datos && !datos.cedula && estado.qr?.cedula) datos.cedula = estado.qr.cedula;
@@ -265,29 +321,64 @@ export function escanearCedula() {
     }
   }
 
-  async function abrirCamara() {
-    // La cámara solo existe con HTTPS (o en el propio equipo). Sin ella queda
-    // el botón de foto, que en el celular abre la cámara igual.
-    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) return;
-    try {
-      estado.flujo = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } },
-      });
-      video.srcObject = estado.flujo;
-      await video.play();
-      q("[data-esc-camara]").classList.remove("hidden");
-      q("[data-esc-leer]").classList.remove("hidden");
-      const detector = detectorQR();
-      if (detector) {
-        estado.sondeo = setInterval(async () => {
-          if (estado.qr || estado.ocupado) return;
-          const codigos = await detector.detect(video).catch(() => []);
-          if (codigos.length) { estado.qr = leerQR(codigos[0].rawValue); pintarQR(); }
-        }, 500);
+  /* Lectura automática: cada poco se lee SOLO la zona de las tres líneas,
+     con las letras de una MRZ. Es mucho más rápido que leer la cédula entera
+     y, en cuanto los dígitos de control cuadran, la lectura es segura. */
+  async function lecturaAutomatica() {
+    let intentos = 0;
+    while (estado.auto) {
+      await new Promise((r) => setTimeout(r, 600));
+      if (!estado.auto || estado.ocupado || video.readyState < 2) continue;
+      estado.ocupado = true;
+      let lienzo;
+      try {
+        lienzo = recorteMRZ(video);
+        const datos = lienzo && await leerSoloMRZ(lienzo);
+        intentos += 1;
+        if (datos?.verificada && estado.auto) {
+          if (!datos.cedula && estado.qr?.cedula) datos.cedula = estado.qr.cedula;
+          estado.datos = datos;
+          navigator.vibrate?.(80);
+          pintarResultado();
+          mostrarEstado("");
+          detenerCamara();
+        } else if (intentos === 8) {
+          q("[data-esc-auto]").textContent =
+            "Acerque la cédula, que las tres líneas llenen el recuadro y no tengan reflejos.";
+        }
+      } catch { /* se vuelve a intentar */ }
+      finally {
+        borrar(lienzo);
+        estado.ocupado = false;
       }
-    } catch {
-      mostrarEstado("No se pudo abrir la cámara. Use «Tomar o elegir foto».");
     }
+  }
+
+  async function abrirCamara() {
+    try {
+      estado.camara = await abrirCamaraEquipo(video, { alta: true });
+    } catch (err) {
+      // Sin cámara queda el botón de foto, que en el celular abre la cámara igual.
+      mostrarEstado(`${err.message} Use «Tomar o elegir foto».`);
+      return;
+    }
+    q("[data-esc-camara]").classList.remove("hidden");
+    q("[data-esc-leer]").classList.remove("hidden");
+    q("[data-esc-controles]").classList.replace("hidden", "flex");
+    q("[data-esc-linterna]").classList.toggle("hidden", !estado.camara.tieneLinterna);
+    q("[data-esc-cambiar]").classList.toggle("hidden", estado.camara.camaras.length < 2);
+    estado.lectorQR = await crearLectorQR().catch(() => null);
+    if (estado.lectorQR) {
+      estado.sondeo = setInterval(async () => {
+        if (estado.qr || estado.ocupado || !estado.lectorQR) return;
+        const texto = await estado.lectorQR.lee(video, video.videoWidth, video.videoHeight, { recorte: 0.9 })
+          .catch(() => null);
+        if (texto) { estado.qr = leerQR(texto); pintarQR(); }
+      }, 700);
+    }
+    estado.auto = true;
+    prepararOCR().then(() => lecturaAutomatica()).catch((err) =>
+      mostrarEstado(err.message, "bg-rose-50 text-rose-800"));
   }
 
   return new Promise((resolver) => {
@@ -310,6 +401,11 @@ export function escanearCedula() {
 
     q("[data-esc-leer]").addEventListener("click", () =>
       leer(video, video.videoWidth, video.videoHeight));
+    q("[data-esc-linterna]").addEventListener("click", async (e) => {
+      const encendida = await estado.camara?.alternarLinterna();
+      e.target.textContent = encendida ? "🔦 Apagar linterna" : "🔦 Linterna";
+    });
+    q("[data-esc-cambiar]").addEventListener("click", () => estado.camara?.cambiar().catch(() => {}));
 
     q("[data-esc-archivo]").addEventListener("change", async (e) => {
       const archivo = e.target.files?.[0];
@@ -339,8 +435,8 @@ export function escanearCedula() {
     });
 
     d.showModal();
-    abrirCamara();
     // El OCR se prepara mientras la persona acomoda la cédula.
     prepararOCR().catch((err) => mostrarEstado(err.message, "bg-rose-50 text-rose-800"));
+    abrirCamara();
   });
 }

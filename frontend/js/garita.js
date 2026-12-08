@@ -6,6 +6,7 @@
 import { api, sesion, esc, fechaHora, validarCedula } from "./api.js";
 import { escanearCedula } from "./escaner-cedula.js";
 import { montarNavegacion } from "./navegacion.js";
+import { abrirCamara, crearLectorQR, leerEnBucle } from "./camara.js";
 import { montarBuscador } from "./buscador.js";
 
 const $ = (id) => document.getElementById(id);
@@ -99,14 +100,25 @@ function mostrarVeredicto(r) {
   $("veredicto-cerrar").focus();
 }
 
+/* En una tableta, poner el foco en el campo abre el teclado en pantalla y
+   tapa la cámara. El foco automático es solo para equipos con lector de mano
+   y mouse; en pantalla táctil se toca el campo cuando se quiere escribir. */
+const TACTIL = window.matchMedia?.("(pointer: coarse)").matches;
+const enfocar = () => { if (!TACTIL && !camara) $("entrada-qr").focus(); };
+
+let alCerrarVeredicto = null;
 function cerrarVeredicto() {
   $("veredicto").close();
-  $("entrada-qr").value = "";
-  $("entrada-qr").focus();
-  cargarTodo();
 }
 $("veredicto-cerrar").addEventListener("click", cerrarVeredicto);
-$("veredicto").addEventListener("close", () => $("entrada-qr").focus());
+$("veredicto").addEventListener("close", () => {
+  $("entrada-qr").value = "";
+  cargarTodo();
+  enfocar();
+  const seguir = alCerrarVeredicto;
+  alCerrarVeredicto = null;
+  seguir?.();
+});
 
 /* ------------------------------------------------------------- escaneo */
 $("form-qr").addEventListener("submit", async (e) => {
@@ -133,63 +145,81 @@ $("entrada-qr").addEventListener("input", (e) => {
 
 // El foco siempre vuelve al escáner: el guardia no debe tener que buscarlo
 document.addEventListener("click", (e) => {
-  if (!e.target.closest("input, select, textarea, button, a, dialog")) $("entrada-qr").focus();
+  if (!e.target.closest("input, select, textarea, button, a, dialog")) enfocar();
 });
 
 /* --------------------------------------------------------------- cámara */
-let lector = null;
-$("btn-camara").addEventListener("click", async () => {
-  const caja = $("caja-camara");
-  if (!caja.classList.contains("hidden")) {
-    detenerCamara();
-    return;
-  }
-  /* La cámara SOLO existe en «contexto seguro»: HTTPS o localhost. Sirviendo
-     el sistema en la red de la oficina —http://192.168.x.x:5500— el navegador
-     ni siquiera la ofrece, y entonces el mensaje de abajo, «revise los
-     permisos», manda al guardia a buscar donde no hay nada que encontrar:
-     no es un permiso denegado, es que la cámara no está disponible. */
-  if (!window.isSecureContext) {
-    avisar("La cámara solo funciona con HTTPS o desde este mismo equipo. " +
-           "Use el escáner de mano o escriba el código.", true);
-    return;
-  }
-  if (!("BarcodeDetector" in window)) {
-    avisar("Este navegador no lee códigos con la cámara. Use el escáner de mano.", true);
-    return;
-  }
+/* La cámara queda abierta: lee un código, muestra el resultado y, al cerrarlo,
+   sigue leyendo. Antes se cerraba tras cada lectura y había que volver a
+   abrirla por cada persona. El mismo código leído dos veces seguidas (la
+   persona sigue delante) no se vuelve a validar durante unos segundos. */
+let camara = null, bucle = null, lector = null;
+let ultimoCodigo = "", ultimoMomento = 0;
+
+const estadoCamara = (texto) => { $("estado-camara").textContent = texto; };
+
+async function alLeerQR(codigo) {
+  const ahora = Date.now();
+  if (codigo === ultimoCodigo && ahora - ultimoMomento < 8000) return;
+  ultimoCodigo = codigo;
+  ultimoMomento = ahora;
+  navigator.vibrate?.(80);
+  estadoCamara("Código leído. Validando…");
+  const r = await api.validarQR(codigo).catch((err) => ({ autorizado: false, motivo: err.message }));
+  // Mientras el resultado está en pantalla no se lee nada más.
+  await new Promise((seguir) => {
+    alCerrarVeredicto = () => { ultimoMomento = Date.now(); seguir(); };
+    mostrarVeredicto(r);
+  });
+  estadoCamara("Apunte el código al recuadro. Se valida solo.");
+}
+
+async function abrirCamaraGarita() {
+  $("caja-camara").classList.remove("hidden");
+  $("btn-camara").textContent = "📷 Cámara abierta";
+  estadoCamara("Abriendo la cámara…");
   try {
-    const flujo = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "environment" },
-    });
-    $("video").srcObject = flujo;
-    await $("video").play();
-    caja.classList.remove("hidden");
-    const detector = new BarcodeDetector({ formats: ["qr_code"] });
-    lector = setInterval(async () => {
-      try {
-        const codigos = await detector.detect($("video"));
-        if (codigos.length) {
-          const valor = codigos[0].rawValue;
-          detenerCamara();
-          mostrarVeredicto(await api.validarQR(valor).catch((err) =>
-            ({ autorizado: false, motivo: err.message })));
-        }
-      } catch { /* un fotograma ilegible no interrumpe la lectura */ }
-    }, 400);
-  } catch {
-    avisar("No se pudo abrir la cámara. Revise los permisos del navegador.", true);
+    camara = await abrirCamara($("video"));
+    lector = await crearLectorQR();
+  } catch (err) {
+    detenerCamara();
+    avisar(err.message, true);
+    return;
   }
-});
+  $("btn-linterna").classList.toggle("hidden", !camara.tieneLinterna);
+  $("btn-cambiar-camara").classList.toggle("hidden", camara.camaras.length < 2);
+  estadoCamara("Apunte el código al recuadro. Se valida solo.");
+  bucle = leerEnBucle($("video"), lector, alLeerQR);
+}
 
 function detenerCamara() {
-  clearInterval(lector);
+  bucle?.detener();
+  bucle = null;
+  camara?.detener();
+  camara = null;
+  lector?.liberar();
   lector = null;
-  const flujo = $("video").srcObject;
-  flujo?.getTracks().forEach((t) => t.stop());
-  $("video").srcObject = null;
   $("caja-camara").classList.add("hidden");
+  $("btn-camara").textContent = "📷 Cámara";
+  enfocar();
 }
+
+$("btn-camara").addEventListener("click", () => (camara ? detenerCamara() : abrirCamaraGarita()));
+$("btn-cerrar-camara").addEventListener("click", detenerCamara);
+$("btn-linterna").addEventListener("click", async () => {
+  const encendida = await camara?.alternarLinterna();
+  $("btn-linterna").textContent = encendida ? "🔦 Apagar linterna" : "🔦 Linterna";
+});
+$("btn-cambiar-camara").addEventListener("click", async () => {
+  try { await camara?.cambiar(); } catch (err) { avisar(err.message, true); }
+});
+// Pantalla apagada o pestaña en segundo plano: se suelta la cámara (batería
+// y privacidad) y se vuelve a abrir al regresar.
+let reabrir = false;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && camara) { reabrir = true; detenerCamara(); }
+  else if (!document.hidden && reabrir) { reabrir = false; abrirCamaraGarita(); }
+});
 
 /* ----------------------------------------------------- personal de hoy
 
@@ -383,7 +413,7 @@ $("btn-nueva-visita").addEventListener("click", () => {
 document.addEventListener("click", async (e) => {
   if (e.target.closest("[data-cerrar]")) {
     e.target.closest("dialog")?.close();
-    $("entrada-qr").focus();
+    enfocar();
     return;
   }
   const salida = e.target.closest("[data-salida]");
@@ -452,7 +482,7 @@ $("form-visita").addEventListener("submit", async (e) => {
     $("modal-visita").close();
     avisar(r.mensaje);
     await cargarTodo();
-    $("entrada-qr").focus();
+    enfocar();
   } catch (err) {
     $("v-error").textContent = err.message;
     $("v-error").classList.remove("hidden");
@@ -479,4 +509,4 @@ montarBuscador({ campo: "buscar-visita", contenedor: "lista-visitas",
 
 // Se refresca solo: el guardia no debería tener que recargar la página
 setInterval(cargarTodo, 30000);
-$("entrada-qr").focus();
+enfocar();

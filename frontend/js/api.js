@@ -118,6 +118,10 @@ async function peticion(ruta, opciones = {}) {
     if (respuesta.status === 403 && d?.codigo === "solo_garita" && !location.pathname.endsWith("/garita.html")) {
       location.replace("garita.html");
     }
+    // Cuenta de garita compartida sin guardia de turno: se le pregunta quién es.
+    if (respuesta.status === 409 && d?.codigo === "elegir_turno") {
+      document.dispatchEvent(new CustomEvent("rrhh:elegir-turno"));
+    }
     let mensaje = "Ocurrió un error.";
     if (typeof d === "string") mensaje = d;
     else if (d && typeof d === "object" && d.mensaje) mensaje = d.mensaje;
@@ -189,6 +193,7 @@ export const api = {
     peticion("/temporal/salida", { method: "POST", body: JSON.stringify({ temporal_id }) }),
   temporalesDentro: () => peticion("/temporal/dentro"),
   temporalesSinCerrar: () => peticion("/temporal/sin-cerrar"),
+  eliminarTemporal: (id, d) => peticion(`/temporal/${id}/eliminar`, { method: "POST", body: JSON.stringify(d) }),
   cerrarJornadaTemporal: (id, datos) =>
     peticion(`/temporal/jornadas/${id}/cerrar`, { method: "POST", body: JSON.stringify(datos) }),
   temporalSemana: (params = "") => peticion(`/temporal/semana${params}`),
@@ -268,6 +273,11 @@ export const api = {
     peticion("/garita/visitantes", { method: "POST", body: JSON.stringify(datos) }),
   salidaVisita: (id) => peticion(`/garita/visitantes/${id}/salida`, { method: "POST" }),
   buscarAnfitrion: (q) => peticion(`/garita/buscar-anfitrion?q=${encodeURIComponent(q)}`),
+  // Cuenta de garita compartida: quién está de turno.
+  garitaTurno: () => peticion("/garita/turno"),
+  elegirTurno: (miembro_id) => peticion("/garita/turno", { method: "POST", body: JSON.stringify({ miembro_id }) }),
+  nuevoMiembroGarita: (d) => peticion("/garita/miembros", { method: "POST", body: JSON.stringify(d) }),
+  terminarTurno: () => peticion("/garita/turno", { method: "DELETE" }),
 
   // Anulaciones
   anulacionesPendientes: () => peticion("/aprobaciones/anulaciones"),
@@ -403,6 +413,10 @@ export const api = {
   cambiarGuardia: (id, d) =>
     peticion(`/admin/seguridad/guardias/${id}`, { method: "PATCH", body: JSON.stringify(d) }),
   auditoriaGarita: (q) => peticion(`/admin/seguridad/auditoria?${new URLSearchParams(q)}`),
+  agregarMiembroGarita: (cuenta, d) =>
+    peticion(`/admin/seguridad/guardias/${cuenta}/miembros`, { method: "POST", body: JSON.stringify(d) }),
+  cambiarMiembroGarita: (id, d) =>
+    peticion(`/admin/seguridad/miembros/${id}`, { method: "PATCH", body: JSON.stringify(d) }),
   bajarAuditoriaGarita: async (formato, q) => {
     const respuesta = await fetch(`${API}/admin/seguridad/auditoria.${formato}?${new URLSearchParams(q)}`, {
       headers: { Authorization: `Bearer ${sesion.token}` },

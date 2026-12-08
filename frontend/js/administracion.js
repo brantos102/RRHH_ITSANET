@@ -1993,9 +1993,26 @@ function filtroAuditoria() {
 
 async function cargarSeguridad() {
   const d = await api.seguridad();
+  const filaMiembros = (g) => !g.compartida ? "" : `
+    <tr class="bg-cyan-50/50"><td colspan="6" class="px-3 pb-3 pt-1">
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span class="font-medium text-cyan-900">Guardias de esta cuenta:</span>
+        ${g.miembros.length ? g.miembros.map((m) => `
+          <span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 ring-1 ${
+            m.activo ? "bg-white ring-cyan-200" : "bg-slate-100 text-slate-500 line-through ring-slate-200"}"
+            title="${m.ultimo_turno_en ? "Último turno: " + esc(fechaHora(m.ultimo_turno_en)) : "Sin turnos todavía"} · ${m.registros_30d} registro(s) en 30 días">
+            ${esc(m.nombre)}
+            <button data-miembro="${esc(m.id)}" data-activo="${m.activo ? 1 : 0}" data-nombre="${esc(m.nombre)}"
+                    class="font-bold ${m.activo ? "text-rose-600" : "text-emerald-700"}" title="${m.activo ? "Dar de baja" : "Habilitar"}">
+              ${m.activo ? "×" : "↺"}</button></span>`).join("")
+          : `<span class="text-slate-500">ninguno todavía: se registran solos la primera vez.</span>`}
+        <button data-agregar-miembro="${esc(g.id)}" data-nombre="${esc(g.nombre)}"
+                class="rounded-full bg-white px-2.5 py-1 font-medium text-cyan-900 ring-1 ring-cyan-300 hover:bg-cyan-100">+ Agregar</button>
+      </div></td></tr>`;
   $("sg-guardias").innerHTML = d.guardias.length ? d.guardias.map((g) => `
     <tr class="${g.activo ? "" : "opacity-60"}">
-      <td class="px-3 py-2"><p class="font-medium">${esc(g.nombre)}</p>
+      <td class="px-3 py-2"><p class="font-medium">${esc(g.nombre)}${g.compartida
+          ? ` <span class="ml-1 rounded-full bg-cyan-100 px-2 py-0.5 text-[11px] font-medium text-cyan-900">Cuenta compartida</span>` : ""}</p>
         <p class="text-xs text-slate-500">${esc(g.cedula)} · ${esc(g.email || "sin correo")}</p></td>
       <td class="px-3 py-2">${esc(g.empresa || "—")}</td>
       <td class="px-3 py-2">${esc(g.sede || g.region)}</td>
@@ -2007,7 +2024,7 @@ async function cargarSeguridad() {
         <button data-guardia="${esc(g.id)}" data-activo="${g.activo ? 1 : 0}" data-nombre="${esc(g.nombre)}"
                 class="text-xs font-medium ${g.activo ? "text-rose-700" : "text-emerald-700"} hover:underline">
           ${g.activo ? "Dar de baja" : "Habilitar otra vez"}</button></td>
-    </tr>`).join("")
+    </tr>${filaMiembros(g)}`).join("")
     : `<tr><td colspan="6" class="px-3 py-6 text-center text-sm text-slate-500">Todavía no hay guardias registrados.</td></tr>`;
   $("sg-empresas").innerHTML = d.empresas.map((e) => `<option value="${esc(e)}">`).join("");
   $("sg-caja-candidatos").classList.toggle("hidden", !d.candidatos.length);
@@ -2039,13 +2056,14 @@ async function cargarAuditoriaGarita() {
   const d = await api.auditoriaGarita(filtroAuditoria());
   const num = (n) => `<td class="px-3 py-2 text-right tabular-nums">${n || "—"}</td>`;
   $("sg-resumen").innerHTML = d.resumen.length ? d.resumen.map((r) => `
-    <tr><td class="px-3 py-2"><p class="font-medium">${esc(r.responsable)}</p>
-      <p class="text-xs text-slate-500">${esc(r.empresa || r.rol)}</p></td>
+    <tr><td class="px-3 py-2"><p class="font-medium">${esc(r.de_turno || r.responsable)}</p>
+      <p class="text-xs text-slate-500">${r.de_turno ? esc(r.responsable) + " · " : ""}${esc(r.empresa || r.rol)}</p></td>
       ${num(r.salidas)}${num(r.negadas)}${num(r.retornos)}${num(r.visitas)}${num(r.temporal_entradas)}${num(r.temporal_salidas)}</tr>`).join("")
     : `<tr><td colspan="7" class="px-3 py-6 text-center text-sm text-slate-500">Sin registros en esas fechas.</td></tr>`;
   $("sg-eventos").innerHTML = d.eventos.map((e) => `
     <tr><td class="whitespace-nowrap px-3 py-1.5 text-xs text-slate-500">${fechaHora(e.cuando)}</td>
-      <td class="px-3 py-1.5">${esc(e.responsable)}</td>
+      <td class="px-3 py-1.5">${esc(e.de_turno || e.responsable)}${e.de_turno
+        ? `<span class="block text-xs text-slate-500">${esc(e.responsable)}</span>` : ""}</td>
       <td class="px-3 py-1.5">${esc(e.accion)}${e.folio ? ` <span class="text-xs text-slate-500">(Nº ${esc(String(e.folio))})</span>` : ""}</td>
       <td class="px-3 py-1.5">${esc(e.persona || "")}</td>
       <td class="px-3 py-1.5 text-xs text-slate-500">${esc(e.observacion || "")}</td></tr>`).join("");
@@ -2063,6 +2081,7 @@ $("sg-alta").addEventListener("submit", async (e) => {
     const r = await api.altaGuardia({
       cedula: $("sg-cedula").value.replace(/\D/g, ""), nombre: $("sg-nombre").value.trim(),
       email: $("sg-correo").value.trim(), empresa: $("sg-empresa").value.trim(), region: $("sg-sede").value || "sierra",
+      compartida: $("sg-compartida").checked,
     });
     avisar(r.mensaje);
     e.target.reset();
@@ -2085,7 +2104,31 @@ $("sg-convertir").addEventListener("submit", async (e) => {
     await cargarSeguridad();
   } catch (err) { avisar(err.message, true); }
 });
+$("sg-compartida").addEventListener("change", (e) => {
+  const c = e.target.checked;
+  $("sg-nombre").placeholder = c ? "Nombre de la garita (ej.: Garita Matriz)" : "Nombres y apellidos";
+  $("sg-cedula").placeholder = c ? "Cédula del responsable" : "Cédula";
+  $("sg-correo").placeholder = c ? "Correo de la garita" : "Correo para su código";
+});
 $("sg-guardias").addEventListener("click", async (e) => {
+  const mb = e.target.closest("[data-miembro]");
+  if (mb) {
+    const activo = mb.dataset.activo === "1";
+    const motivo = prompt(activo ? `Motivo de la baja de ${mb.dataset.nombre} en la garita:`
+                                 : `Motivo para habilitar otra vez a ${mb.dataset.nombre}:`);
+    if (!motivo) return;
+    try { avisar((await api.cambiarMiembroGarita(mb.dataset.miembro, { activo: !activo, motivo })).mensaje); await cargarSeguridad(); }
+    catch (err) { avisar(err.message, true); }
+    return;
+  }
+  const ag = e.target.closest("[data-agregar-miembro]");
+  if (ag) {
+    const nombre = prompt(`Nombre y apellido del guardia para «${ag.dataset.nombre}»:`);
+    if (!nombre) return;
+    try { avisar((await api.agregarMiembroGarita(ag.dataset.agregarMiembro, { nombre })).mensaje); await cargarSeguridad(); }
+    catch (err) { avisar(err.message, true); }
+    return;
+  }
   const emp = e.target.closest("[data-empresa-de]");
   if (emp) {
     const empresa = prompt(`Empresa de seguridad de ${emp.dataset.nombre}:`, emp.dataset.empresa);

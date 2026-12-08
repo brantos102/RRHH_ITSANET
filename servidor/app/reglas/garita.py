@@ -18,7 +18,8 @@ def _hora(valor) -> dt.time | None:
     return (dt.datetime.min + valor).time()
 
 
-async def registrar_retorno(request_id, guardia_id, ip: str | None, agente: str | None) -> dict[str, Any]:
+async def registrar_retorno(request_id, guardia_id, ip: str | None, agente: str | None,
+                            miembro_id: str | None = None) -> dict[str, Any]:
     """Anota el regreso y cuánto se pasó de la hora o del día esperado."""
     async with transaccion():
         quien = await obtener_uno("SELECT rol FROM users WHERE id = %s", (guardia_id,))
@@ -71,9 +72,10 @@ async def registrar_retorno(request_id, guardia_id, ip: str | None, agente: str 
             (ahora, exceso_min, exceso_dias, guardia_id, request_id))
         await ejecutar(
             """INSERT INTO access_logs
-                 (user_id, cedula, request_id, tipo_acceso, autorizado, guardia_id, ip, user_agent, metadata)
-               VALUES (%s, %s, %s, 'retorno_empleado', TRUE, %s, %s, %s, %s)""",
-            (sol["user_id"], persona["cedula"], request_id, guardia_id, ip, agente,
+                 (user_id, cedula, request_id, tipo_acceso, autorizado, guardia_id, miembro_garita_id,
+                  ip, user_agent, metadata)
+               VALUES (%s, %s, %s, 'retorno_empleado', TRUE, %s, %s, %s, %s, %s)""",
+            (sol["user_id"], persona["cedula"], request_id, guardia_id, miembro_id, ip, agente,
              {"esperado": esperado, "exceso_minutos": exceso_min, "exceso_dias": exceso_dias}))
 
         return {

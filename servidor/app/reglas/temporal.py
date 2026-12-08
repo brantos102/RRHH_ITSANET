@@ -33,7 +33,8 @@ async def _operario(temporal_id) -> dict[str, Any]:
     return persona
 
 
-async def registrar_entrada(temporal_id, por, observacion: str | None = None) -> dict[str, Any]:
+async def registrar_entrada(temporal_id, por, observacion: str | None = None,
+                            miembro: str | None = None) -> dict[str, Any]:
     async with transaccion():
         persona = await _operario(temporal_id)
         if not persona["activo"]:
@@ -50,15 +51,16 @@ async def registrar_entrada(temporal_id, por, observacion: str | None = None) ->
                                  f"({_hhmm(hoy['entrada_en'])} a {_hhmm(hoy['salida_en'])}).")
         jornada_id = nuevo_id()
         await ejecutar(
-            """INSERT INTO jornadas_temporales (id, temporal_id, registro_entrada, observacion)
-               VALUES (%s, %s, %s, %s)""",
-            (jornada_id, str(temporal_id), por, _limpio(observacion) or None))
+            """INSERT INTO jornadas_temporales (id, temporal_id, registro_entrada, miembro_entrada, observacion)
+               VALUES (%s, %s, %s, %s, %s)""",
+            (jornada_id, str(temporal_id), por, miembro, _limpio(observacion) or None))
         jornada = await obtener_uno("SELECT * FROM jornadas_temporales WHERE id = %s", (jornada_id,))
     return {"jornada_id": str(jornada_id), "nombre": persona["nombre"], "labor": persona["labor"],
             "entrada": jornada["entrada_en"], "movimiento": "entrada"}
 
 
-async def registrar_salida(temporal_id, por, observacion: str | None = None) -> dict[str, Any]:
+async def registrar_salida(temporal_id, por, observacion: str | None = None,
+                           miembro: str | None = None) -> dict[str, Any]:
     async with transaccion():
         persona = await _operario(temporal_id)
         jornada = await obtener_uno(
@@ -73,10 +75,10 @@ async def registrar_salida(temporal_id, por, observacion: str | None = None) -> 
         await ejecutar(
             f"""UPDATE jornadas_temporales
                    SET salida_en = NOW(6), horas = {_HORAS.format(hasta='NOW(6)')},
-                       registro_salida = %s,
+                       registro_salida = %s, miembro_salida = %s,
                        observacion = COALESCE(NULLIF(%s, ''), observacion)
                  WHERE id = %s""",
-            (por, _limpio(observacion), str(jornada["id"])))
+            (por, miembro, _limpio(observacion), str(jornada["id"])))
         jornada = await obtener_uno("SELECT * FROM jornadas_temporales WHERE id = %s", (str(jornada["id"]),))
     return {"jornada_id": str(jornada["id"]), "nombre": persona["nombre"],
             "entrada": jornada["entrada_en"], "salida": jornada["salida_en"],

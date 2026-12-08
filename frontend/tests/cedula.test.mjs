@@ -122,3 +122,15 @@ test("el nombre completo queda «Apellidos Nombres» con mayúscula inicial", ()
   assert.equal(nombreCompleto({ apellidos: "PRUEBA EJEMPLO", nombres: "JUAN CARLOS" }),
                "Prueba Ejemplo Juan Carlos");
 });
+
+test("el relleno «<<<» de la segunda línea mal contado por el OCR se rehace", () => {
+  const [a, b, c] = mrz();
+  // Nueve «<» y una «L» en vez de once «<»: el dígito final quedaba corrido.
+  const mal = b.slice(0, 18) + "<<<<<<<<L" + b.slice(-1);
+  const datos = leerMRZ(encontrarMRZ(`${a}\n${mal}\n${c}`));
+  assert.equal(datos.cedula, CEDULA);
+  assert.equal(datos.verificada, true);
+  // Con doce también.
+  const largo = b.slice(0, 18) + "<".repeat(12) + b.slice(-1);
+  assert.equal(leerMRZ(encontrarMRZ(`${a}\n${largo}\n${c}`)).verificada, true);
+});

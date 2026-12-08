@@ -143,9 +143,15 @@
     </div>
 
     <div class="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
-      <h3 class="font-medium">Habilitar un guardia</h3>
-      <p class="mt-0.5 text-sm text-slate-600">Solo lo necesario para que entre y quede identificado. Entra con su
-        cédula y el código que le llega al correo.</p>
+      <h3 class="font-medium">Habilitar un guardia o una cuenta de garita</h3>
+      <p class="mt-0.5 text-sm text-slate-600">Solo lo necesario para que entre y quede identificado. Se entra con la
+        cédula y el código que llega al correo.</p>
+      <label class="mt-3 flex items-start gap-2 rounded-xl bg-cyan-50 p-3 text-sm text-cyan-950 ring-1 ring-cyan-200">
+        <input id="sg-compartida" type="checkbox" class="mt-0.5">
+        <span><b>Cuenta de garita compartida</b> (recomendada si los guardias rotan): una sola cuenta para la tableta.
+          Cada guardia elige su nombre al empezar el turno y todo lo que registra queda a su nombre. Ponga el nombre de
+          la garita, la cédula del responsable de la contratista y un correo al que se pueda entrar desde la garita.</span>
+      </label>
       <form id="sg-alta" class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <input id="sg-cedula" inputmode="numeric" maxlength="13" required placeholder="Cédula"
                class="rounded-lg border-0 bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-300">

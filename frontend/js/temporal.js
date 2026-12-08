@@ -76,6 +76,8 @@ function pintarGente() {
                 p.salida_en ? ` hasta ${hora(p.salida_en)} · ${numero(p.horas)} h` : ""}
             </p>
           </div>
+          <button type="button" data-borrar="${esc(p.id)}" data-nombre="${esc(p.nombre)}" title="Borrar: se ingresó por error"
+                  class="shrink-0 rounded-lg px-2 py-2 text-xs font-medium text-rose-700 hover:bg-rose-50">Borrar</button>
           <button type="button" data-mover="${esc(p.id)}" data-accion="${p.estado_hoy}"
                   ${p.estado_hoy === "completo" ? "disabled" : ""}
                   class="w-24 shrink-0 rounded-xl px-4 py-2.5 text-sm font-semibold text-white ${tono}">
@@ -88,6 +90,27 @@ function pintarGente() {
 
   $("lista-temporal").querySelectorAll("[data-mover]").forEach((b) =>
     b.addEventListener("click", () => mover(b.dataset.mover, b.dataset.accion)));
+  $("lista-temporal").querySelectorAll("[data-borrar]").forEach((b) =>
+    b.addEventListener("click", () => borrar(b.dataset.borrar, b.dataset.nombre)));
+}
+
+/* Borrar a quien se ingresó por error (cédula o nombre equivocados, o
+   registrado dos veces). La garita solo puede con lo que registró hoy; lo
+   de otros días lo corrige Talento Humano. Queda en la bitácora. */
+async function borrar(id, nombre) {
+  const motivo = prompt(`¿Por qué se borra a ${nombre}? (queda en la bitácora)\nEj.: «cédula mal escrita», «registrado dos veces».`);
+  if (!motivo) return;
+  try {
+    avisar((await api.eliminarTemporal(id, { motivo })).mensaje);
+  } catch (err) {
+    if (err.detalle?.codigo === "tiene_jornadas" && ES_RRHH && confirm(`${err.message}\n\n¿Borrar igual?`)) {
+      try { avisar((await api.eliminarTemporal(id, { motivo, confirmar_jornadas: true })).mensaje); }
+      catch (x) { return avisar(x.message, true); }
+    } else {
+      return avisar(err.message, true);
+    }
+  }
+  await cargar();
 }
 
 async function mover(id, accionActual) {

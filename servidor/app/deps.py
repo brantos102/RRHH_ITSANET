@@ -16,6 +16,7 @@ SQL_PERFIL = """
     select u.id, u.cedula, u.nombre, u.email, u.rol, u.telefono, u.cargo,
            u.departamento, u.fecha_ingreso, u.dias_vacaciones, u.logros,
            u.jefe_id, u.activo, u.region, u.ciudad, u.correo_pendiente, u.foto_url,
+           u.cuenta_compartida, u.empresa_externa,
            anios_cumplidos(u.fecha_ingreso) as anios_servicio,
            j.nombre as jefe_nombre
     from users u
@@ -58,10 +59,27 @@ async def usuario_actual(
     # También en el scope: la línea final de cada petición la escribe un
     # middleware que corre en otro contexto y no vería la variable.
     request.state.quien = perfil["cedula"]
-    if perfil["rol"] == "guardia" and not permitido_a_garita(request.scope.get("path", "")):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={
-            "mensaje": "Su usuario es de garita: solo puede habilitar salidas y registrar al personal temporal.",
-            "codigo": "solo_garita"})
+    if perfil["rol"] == "guardia":
+        ruta = request.scope.get("path", "")
+        if not permitido_a_garita(ruta):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={
+                "mensaje": "Su usuario es de garita: solo puede habilitar salidas y registrar al personal temporal.",
+                "codigo": "solo_garita"})
+        perfil["miembro"] = None
+        if perfil.get("cuenta_compartida"):
+            # Cuenta de garita compartida: quién está de turno lo guarda la sesión.
+            turno = await obtener_uno(
+                """SELECT m.id, m.nombre FROM sesiones s
+                     JOIN miembros_garita m ON m.id = s.miembro_garita_id AND m.activo
+                    WHERE s.id = %s""", (perfil.get("sid"),))
+            perfil["miembro"] = turno and {"id": str(turno["id"]), "nombre": turno["nombre"]}
+            request.state.miembro_garita = perfil["miembro"]
+            ruta_sin_api = ruta[4:] if ruta.startswith("/api/") else ruta
+            if (turno is None and request.method not in ("GET", "HEAD")
+                    and not ruta_sin_api.startswith(("/garita/turno", "/garita/miembros", "/auth/"))):
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
+                    "mensaje": "Antes de registrar, elija quién está de turno en la garita.",
+                    "codigo": "elegir_turno"})
     return perfil
 
 
@@ -84,6 +102,11 @@ def permitido_a_garita(ruta: str) -> bool:
     ruta = ruta[4:] if ruta.startswith("/api/") else ruta
     return any(ruta == p.rstrip("/") or ruta.startswith(p if p.endswith("/") else p + "/") or ruta == p
                for p in RUTAS_GARITA)
+
+
+def turno_de(usuario: dict) -> str | None:
+    """El guardia de turno (id) de una cuenta de garita compartida, o None."""
+    return (usuario.get("miembro") or {}).get("id")
 
 
 def exigir_rol(*roles: str):

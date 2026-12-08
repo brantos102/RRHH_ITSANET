@@ -66,6 +66,22 @@ function limpiarLinea(linea) {
     .replace(/[^A-Z0-9<]/g, "");
 }
 
+/* La segunda línea termina con 11 «<» de relleno y, DESPUÉS, el dígito de
+   control general. El OCR cuenta mal los «<» repetidos (lee 9 o 12, o una
+   «L» o «K» en lugar de alguno) y entonces ese último dígito se corre de
+   lugar y nada cuadra. Si el tramo de relleno es claramente relleno, se
+   rehace con sus 11 «<» y se deja el dígito final en la posición 30. Si no lo
+   es (trae datos), se deja como vino: los dígitos de control decidirán. */
+function repararLinea2(b) {
+  if (b.length < 20) return b;
+  const relleno = b.slice(18, -1);
+  const final = b.slice(-1);
+  const pareceRelleno = relleno.length >= 6 && relleno.length <= 15
+    && /^[<LKCE«]*$/.test(relleno) && (relleno.match(/</g) || []).length >= relleno.length - 3;
+  if (!pareceRelleno || !/[0-9OQDILSZBG]/.test(final)) return b;
+  return b.slice(0, 18) + "<".repeat(11) + final;
+}
+
 /* Busca tres líneas seguidas que parezcan una MRZ TD1. Devuelve null si no
    las encuentra. */
 export function encontrarMRZ(texto) {
@@ -76,7 +92,7 @@ export function encontrarMRZ(texto) {
     // La primera empieza por el tipo de documento (I, A o C) y el país; la
     // segunda tiene la fecha de nacimiento al inicio.
     if (/^[IAC][A-Z<]/.test(a) && /^[0-9OQDILSZBG]{6}/.test(b) && c.includes("<")) {
-      return [a, b, c].map((l) => (l + "<".repeat(30)).slice(0, 30));
+      return [a, repararLinea2(b), c].map((l) => (l + "<".repeat(30)).slice(0, 30));
     }
   }
   return null;

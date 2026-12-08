@@ -38,7 +38,7 @@
     </div>
 
     <form id="form-qr" class="mt-4 flex flex-wrap gap-3">
-      <input id="entrada-qr" autocomplete="off" autofocus
+      <input id="entrada-qr" autocomplete="off"
              placeholder="Escaneando…"
              class="min-w-0 flex-1 rounded-xl border-0 bg-slate-800 px-4 py-4 font-mono text-lg
                     text-white ring-1 ring-slate-700 outline-none placeholder:text-slate-500
@@ -54,8 +54,20 @@
     </form>
 
     <div id="caja-camara" class="mt-4 hidden">
-      <video id="video" playsinline class="w-full max-w-md rounded-xl bg-black"></video>
-      <p class="mt-2 text-xs text-slate-400">Apunte al código. Se valida solo al reconocerlo.</p>
+      <div class="relative mx-auto w-full max-w-xl overflow-hidden rounded-xl bg-black">
+        <video id="video" playsinline muted autoplay class="aspect-[4/3] w-full object-cover"></video>
+        <!-- El recuadro marca dónde se lee: el centro del cuadro. -->
+        <div class="pointer-events-none absolute inset-0 grid place-items-center">
+          <div id="marco-qr" class="aspect-square w-[62%] rounded-2xl border-4 border-cyan-300/80 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]"></div>
+        </div>
+        <p id="estado-camara" class="absolute inset-x-0 bottom-0 bg-black/60 px-3 py-2 text-center text-sm text-white">
+          Apunte el código al recuadro. Se valida solo.</p>
+      </div>
+      <div class="mx-auto mt-3 flex max-w-xl flex-wrap gap-2">
+        <button type="button" id="btn-linterna" class="hidden flex-1 rounded-xl bg-slate-800 px-4 py-3 font-medium ring-1 ring-slate-700">🔦 Linterna</button>
+        <button type="button" id="btn-cambiar-camara" class="hidden flex-1 rounded-xl bg-slate-800 px-4 py-3 font-medium ring-1 ring-slate-700">🔄 Cambiar cámara</button>
+        <button type="button" id="btn-cerrar-camara" class="flex-1 rounded-xl bg-slate-800 px-4 py-3 font-medium ring-1 ring-slate-700">Cerrar cámara</button>
+      </div>
     </div>
   </section>
 
