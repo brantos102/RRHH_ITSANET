@@ -1,0 +1,72 @@
+# Corre todas las pruebas con cada cambio que se sube al repositorio.
+#
+# Es la red de seguridad antes de llevar algo al servidor: si aquí sale en
+# rojo, NO se corre actualizar.sh hasta corregirlo. El resultado se ve en la
+# pestaña «Actions» de GitHub y junto a cada commit (✓ verde o ✗ roja).
+#
+# Corre sobre una base MySQL vacía, creada solo para la prueba, con datos
+# inventados (tests/semilla.py). Nunca se conecta al servidor ni a la base
+# real, y no usa ningún secreto: no hay datos de personas en ningún paso.
+name: Pruebas
+
+on:
+  push:
+    paths-ignore:
+      - "manuales/**"
+      - "despliegue/actualizaciones/**"
+      - "**.md"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      # La misma hora que el servidor: las reglas comparan fechas de Python y de MySQL.
+      TZ: America/Guayaquil
+      MYSQL_URL: mysql://root:root@127.0.0.1:3306/rrhh_pruebas
+      MYSQL_PRUEBAS_URL: mysql://root:root@127.0.0.1:3306/
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: servidor/requirements.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: MySQL 8 (el que trae la máquina de GitHub)
+        run: |
+          sudo systemctl start mysql.service
+          for i in $(seq 1 30); do mysqladmin -uroot -proot ping --silent && break; sleep 1; done
+          # Las migraciones crean funciones y el registro binario está activo:
+          # sin esto MySQL las rechaza (en el servidor lo revisa diagnostico.sh).
+          mysql -uroot -proot -e "SET GLOBAL log_bin_trust_function_creators = 1;"
+          mysql -uroot -proot -e "SELECT VERSION();"
+
+      - name: Dependencias
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet -r servidor/requirements.txt
+
+      - name: Pruebas del sistema (servidor/tests)
+        working-directory: servidor
+        run: ../.venv/bin/python -m pytest -q -p no:cacheprovider
+
+      - name: Pruebas de la base (mysql/pruebas)
+        run: .venv/bin/python -m pytest -q -p no:cacheprovider mysql/pruebas
+
+      - name: Pruebas de la web (frontend/tests)
+        run: node --test frontend/tests/*.test.mjs
